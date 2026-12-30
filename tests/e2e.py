@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Black-box test of the built binary over stdio: python3 tests/e2e.py build/blood-mem"""
-import json, os, re, signal, subprocess, sys, tempfile, threading
+import json, os, re, shutil, signal, subprocess, sys, tempfile, threading
 
 BIN = os.path.abspath(sys.argv[1])
 TOKEN = "ghp_" + "a8Zk3Lm9Qw2Xc7Vb5Nt1Ry6Ui4Op0Sd8Fg3Hj"  # fake
@@ -157,6 +157,9 @@ def crash_and_share(d):
     [t.join() for t in threads]
     assert ro.call("memory_list")["total"] == 41
     [x.close() for x in (a, b, ro)]
+    if not shutil.which("sqlite3"):
+        print("     (no sqlite3 here, so its integrity check was skipped)")
+        return
     db = os.path.join(d, ".blood-mem/memory.db")
     check = subprocess.run(["sqlite3", db, "PRAGMA integrity_check; SELECT count(DISTINCT id) FROM memories; SELECT count(*) FROM memory_fts WHERE memory_fts MATCH 'crash'"], capture_output=True, text=True)
     assert check.stdout == "ok\n41\n1\n", check

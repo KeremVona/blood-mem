@@ -25,7 +25,12 @@ priv struct SaveReply {
 }
 
 @derive(std.Json)
-priv struct DeleteReply { id: str, erased: bool }
+priv struct DeleteReply {
+    id: str
+    erased: bool
+    /// False after a hard delete means that old bytes may remain in the file, because another server was using it.
+    scrubbed: bool
+}
 
 priv fn now() -> str needs { std.sys.Clock } {
     domain.iso_utc(std.sys.Clock.wall())
@@ -46,8 +51,8 @@ priv fn save_tool(call: mcp.Tool.Call, settings: domain.Settings) -> mcp.Tool.Re
 
 priv fn delete_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { domain.ReadWriteMemoryStore, std.sys.Clock } fails { domain.Refusal, domain.StoreError } {
     let a = args<DeleteArgs>(call)?
-    let id = domain.ReadWriteMemoryStore.delete(memory_ref(a.id, a.key)?, a.hard, now())?
-    reply(DeleteReply { id, erased: a.hard })
+    let done = domain.ReadWriteMemoryStore.delete(memory_ref(a.id, a.key)?, a.hard, now())?
+    reply(DeleteReply { id: done.id.clone(), erased: a.hard, scrubbed: done.scrubbed })
 }
 
 /// Runs a write tool, or returns `.None` when `call` names another tool.

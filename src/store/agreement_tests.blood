@@ -54,7 +54,7 @@ priv fn run(mut t: std.Tape, steps: u64) -> str needs { domain.ReadOnlyMemorySto
         if t.pick(4) == 0 {
             let id = "mem_${t.pick(6) + 1}"
             let hard = t.pick(3) == 0
-            let r = try { domain.ReadWriteMemoryStore.delete(.Id(id), hard, now)? } catch {
+            let r = try { "${domain.ReadWriteMemoryStore.delete(.Id(id), hard, now)?}" } catch {
                 domain.Refusal { reason } => reason,
                 domain.StoreError { detail } => fail domain.StoreError { detail },
             }

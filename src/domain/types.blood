@@ -118,6 +118,10 @@ pub struct Listing { pub total: u64, pub items: Vec<Memory> }
 @derive(Eq, Show)
 pub struct Saved { pub id: str, pub created: bool }
 
+/// `scrubbed` is true when the old text was also removed from the free space in the file.
+@derive(Eq, Show)
+pub struct Deleted { pub id: str, pub scrubbed: bool }
+
 /// `ts` as ISO 8601 in UTC, to the second.
 pub fn iso_utc(ts: std.time.Timestamp) -> str {
     let full = std.time.format_rfc3339(ts)

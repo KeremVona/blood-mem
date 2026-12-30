@@ -264,7 +264,7 @@ priv fn do_save(mut db: bsqlite.Database, d: domain.Draft, now: str) -> domain.S
     db.transaction_immediate { mut tx => save_in(mut tx, d, now)? }?
 }
 
-priv fn do_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, domain.Refusal } {
+priv fn do_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> domain.Deleted needs { std.sys.Fs } fails { bsqlite.Error, domain.Refusal } {
     let id = db.transaction_immediate { mut tx =>
         let .Some(n) = node(do_find(mut tx, by)?) else {
             fail domain.Refusal { reason: "there is no memory with this id or key" }
@@ -279,12 +279,14 @@ priv fn do_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, no
         }
         n.id.clone()
     }?
-    if hard {
-        // Freed pages keep the old bytes until they are rewritten.
-        let _ = db.exec("VACUUM")?
-        let _ = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
-    }
-    id
+    // The memory is gone either way. Another busy server can only stop the clean-up, so that is reported, not failed.
+    domain.Deleted { id, scrubbed: hard && (try scrub(mut db)).is_ok() }
+}
+
+/// Freed pages keep their old bytes until they are rewritten.
+priv fn scrub(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("VACUUM")?
+    let _ = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
 }
 
 /// `std.sync.Mutex.with` passes on one error type, so a write's two are carried in one.
@@ -297,7 +299,7 @@ priv fn locked_save(mut db: bsqlite.Database, d: domain.Draft, now: str) -> doma
     }
 }
 
-priv fn locked_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> str needs { std.sys.Fs } fails { WriteError } {
+priv fn locked_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> domain.Deleted needs { std.sys.Fs } fails { WriteError } {
     do_delete(mut db, by, hard, now) catch {
         domain.Refusal { reason } => fail WriteError.Refused { refusal: domain.Refusal { reason } },
         e => fail WriteError.Engine { error: store_error(e) },
@@ -372,7 +374,7 @@ pub layer Sqlite(path: str): domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryS
         }
     }
 
-    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.StoreError, domain.Refusal } {
+    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> domain.Deleted fails { domain.StoreError, domain.Refusal } {
         std.sync.Mutex.with(m) { mut db => try locked_delete(mut db, by, hard, now) } catch {
             WriteError.Engine { error } => fail error,
             WriteError.Refused { refusal } => fail refusal,

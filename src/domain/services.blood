@@ -19,6 +19,6 @@ pub service ReadOnlyMemoryStore {
 pub service ReadWriteMemoryStore {
     /// Creates or updates a memory, and supersedes another, as one transaction.
     fn save(draft: Draft, now: str) -> Saved fails { StoreError, Refusal }
-    /// Marks a memory deleted, or with `hard` erases it. Returns its id.
-    fn delete(by: MemoryRef, hard: bool, now: str) -> str fails { StoreError, Refusal }
+    /// Marks a memory deleted, or with `hard` erases it.
+    fn delete(by: MemoryRef, hard: bool, now: str) -> Deleted fails { StoreError, Refusal }
 }

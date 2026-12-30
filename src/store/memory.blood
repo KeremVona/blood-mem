@@ -126,7 +126,7 @@ priv fn mem_save(mut s: State, d: domain.Draft, now: str) -> domain.Saved fails 
     saved
 }
 
-priv fn mem_delete(mut s: State, by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.Refusal } {
+priv fn mem_delete(mut s: State, by: domain.MemoryRef, hard: bool, now: str) -> domain.Deleted fails { domain.Refusal } {
     let found = at(s, by)
     let .Some(i) = found else { fail domain.Refusal { reason: "there is no memory with this id or key" } }
     let id = s.items[i].id.clone()
@@ -139,11 +139,11 @@ priv fn mem_delete(mut s: State, by: domain.MemoryRef, hard: bool, now: str) -> 
                 }
             }
         }
-        return id
+        return domain.Deleted { id, scrubbed: true }
     }
-    let .Some(n) = node_at(s, found) else { return id }
+    let .Some(n) = node_at(s, found) else { return domain.Deleted { id, scrubbed: false } }
     set_node(mut s, i, domain.soft_delete(n), now)
-    id
+    domain.Deleted { id, scrubbed: false }
 }
 
 priv fn mem_search(s: State, words: Vec<str>, f: domain.Filter, limit: u64) -> Vec<domain.Memory> {
@@ -230,7 +230,7 @@ pub layer InMemory(): domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryStore {
         std.sync.Mutex.with(m) { mut s => mem_save(mut s, draft, now)? }
     }
 
-    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.Refusal } {
+    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> domain.Deleted fails { domain.Refusal } {
         std.sync.Mutex.with(m) { mut s => mem_delete(mut s, by, hard, now)? }
     }
 }
