@@ -1,0 +1,178 @@
+/// An exhaustive model of the lifecycle: every order of saves, supersedes and deletes over three memories and two keys.
+/// The transitions are the functions the real store calls.
+namespace domain
+
+priv const SLOTS: u64 = 3
+
+@derive(Eq, Hash)
+priv struct Row { node: Node, key: Option<u8> }
+
+/// Memories in creation order. `erased` slots stay `.None`, because ids are never reused.
+@derive(Eq, Hash)
+priv struct World { rows: Vec<Option<Row>> }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Save { key: Option<u8>, supersedes: Option<u8> }, Delete { slot: u8 }, Erase { slot: u8 } }
+
+priv struct Lifecycle {}
+
+priv fn slot_name(i: u64) -> str { "m$i" }
+
+priv fn World.node(w: World, i: u64) -> Option<Node> {
+    if i >= w.rows.len() {
+        return .None
+    }
+    match w.rows[i] {
+        .Some(r) => .Some(r.node.clone()),
+        .None => .None,
+    }
+}
+
+priv fn World.holder(w: World, key: Option<u8>) -> Option<u64> {
+    if key.is_none() {
+        return .None
+    }
+    for i in 0..w.rows.len() {
+        if w.rows[i] is .Some(r) {
+            if r.key == key {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn World.put(mut w: World, i: u64, node: Node) {
+    if w.rows[i] is .Some(r) {
+        w.rows[i] = .Some(Row { node: node.clone(), key: r.key })
+    }
+}
+
+priv fn save(old: World, key: Option<u8>, supersedes: Option<u8>) -> Option<World> {
+    let w = old.clone()
+    let holder = w.holder(key)
+    let holder_node: Option<Node> = match holder { .Some(h) => w.node(h), .None => .None }
+    let target: Option<Node> = match supersedes { .Some(s) => w.node(s.to_u64()), .None => .None }
+    if supersedes.is_some() && target.is_none() {
+        return .None
+    }
+    let .Ok(plan) = try plan_save(holder_node, target) else { return .None }
+    let id: u64 = match plan {
+        .Create { take_key } => {
+            if w.rows.len() == SLOTS {
+                return .None
+            }
+            if take_key {
+                if holder is .Some(h) {
+                    if w.rows[h] is .Some(r) {
+                        w.rows[h] = .Some(Row { node: r.node.clone(), key: .None })
+                    }
+                }
+            }
+            w.rows.push(.Some(Row { node: Node { id: slot_name(w.rows.len()), status: .Active }, key }))
+            w.rows.len() - 1
+        }
+        .Update => {
+            let .Some(h) = holder else { return .None }
+            w.put(h, Node { id: slot_name(h), status: .Active })
+            h
+        }
+    }
+    if supersedes is .Some(s) {
+        if target is .Some(t) {
+            w.put(s.to_u64(), supersede(t, slot_name(id)))
+        }
+    }
+    .Some(w)
+}
+
+priv fn erase(old: World, i: u64) -> World {
+    let w = old.clone()
+    w.rows[i] = .None
+    for j in 0..w.rows.len() {
+        if w.node(j) is .Some(n) {
+            if n.superseded_by == .Some(slot_name(i)) {
+                w.put(j, Node { id: n.id.clone(), status: n.status })
+            }
+        }
+    }
+    w
+}
+
+/// Follows supersede links from `i`. True when they end.
+priv fn chain_ends(w: World, i: u64) -> bool {
+    let at = i
+    for _ in 0..=w.rows.len() {
+        let next: Option<str> = match w.node(at) { .Some(n) => n.superseded_by.clone(), .None => .None }
+        let .Some(id) = next else { return true }
+        let found = false
+        for j in 0..w.rows.len() {
+            if slot_name(j) == id {
+                at = j
+                found = true
+            }
+        }
+        if !found {
+            return false
+        }
+    }
+    false
+}
+
+impl verify.Model<World, Act> for Lifecycle {
+    fn init(_m: Lifecycle, mut out: Vec<World>) {
+        out.push(World { rows: [] })
+    }
+
+    fn actions(_m: Lifecycle, s: World, mut out: Vec<Act>) {
+        let keys: [Option<u8>; 3] = [.None, .Some(0), .Some(1)]
+        for key in keys {
+            out.push(.Save { key, supersedes: .None })
+            for i in 0..s.rows.len() {
+                out.push(.Save { key, supersedes: .Some(i.to_u8()) })
+            }
+        }
+        for i in 0..s.rows.len() {
+            if s.rows[i].is_some() {
+                out.push(.Delete { slot: i.to_u8() })
+                out.push(.Erase { slot: i.to_u8() })
+            }
+        }
+    }
+
+    fn step(_m: Lifecycle, s: World, a: Act) -> Option<World> {
+        match a {
+            .Save { key, supersedes } => save(s, key, supersedes),
+            .Delete { slot } => {
+                let w = s.clone()
+                if w.node(slot.to_u64()) is .Some(n) {
+                    w.put(slot.to_u64(), soft_delete(n))
+                }
+                .Some(w)
+            }
+            .Erase { slot } => .Some(erase(s, slot.to_u64())),
+        }
+    }
+
+    fn check(_m: Lifecycle, s: World, mut broken: Vec<verify.FailureId>) {
+        for i in 0..s.rows.len() {
+            if !chain_ends(s, i) {
+                broken.push(verify.FailureId.invariant("supersede links never form a cycle", .Custom("invariant")))
+            }
+            if s.node(i) is .Some(n) {
+                if n.superseded_by.is_some() && is_visible(n.status, false) {
+                    broken.push(verify.FailureId.invariant("a superseded memory is never in default results", .Custom("invariant")))
+                }
+                if n.status == .Deleted && is_visible(n.status, false) {
+                    broken.push(verify.FailureId.invariant("a deleted memory is never in default results", .Custom("invariant")))
+                }
+            }
+        }
+    }
+}
+
+test "no sequence of operations breaks the lifecycle" {
+    let spec = verify.spec<Lifecycle, World, Act>(Lifecycle {})
+    let space = spec.explore(name: "lifecycle")
+    assert space.states_len() > 100
+}

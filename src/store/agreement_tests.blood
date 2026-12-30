@@ -1,0 +1,94 @@
+/// Random operations on both stores at once. Any difference between SQLite and the plain list fails the test.
+namespace store
+
+priv fn maybe(mut t: std.Tape, value: str) -> Option<str> {
+    if t.pick(2) == 0 { .None } else { .Some(value.clone()) }
+}
+
+priv fn any_draft(mut t: std.Tape) -> domain.Draft fails { domain.Refusal } {
+    let key = "k${t.pick(3)}"
+    let target = "mem_${t.pick(6) + 1}"
+    let tag = "tag${t.pick(3)}"
+    let n = t.pick(100)
+    let request = domain.SaveRequest {
+        key: maybe(mut t, key),
+        kind: if t.pick(2) == 0 { "bug" } else { "note" },
+        title: "title $n",
+        content: "content $n",
+        tags: [tag],
+        files: ["src/f$n.ts"],
+        supersedes_id: maybe(mut t, target),
+    }
+    domain.check(move request, .Reject, 1000)?
+}
+
+/// Everything a client can see, as text.
+priv fn seen() -> str needs { domain.ReadOnlyMemoryStore } fails { domain.StoreError } {
+    let all = domain.ReadOnlyMemoryStore.list(domain.Filter { include_history: true }, 100, 0)?
+    let live = domain.ReadOnlyMemoryStore.list(domain.Filter { kind: .Some(.Bug), tag: .Some("tag1") }, 100, 0)?
+    let stats = domain.ReadOnlyMemoryStore.stats()?
+    let out = "${all.total} ${live.total} ${stats.total} ${stats.by_kind} ${stats.by_status} ${stats.top_tags}"
+    for m in all.items {
+        out.push("\n$m")
+    }
+    for m in live.items {
+        out.push("\nlive ${m.id}")
+    }
+    out
+}
+
+/// Deleted and superseded memories must not show up without `include_history`.
+priv fn only_active() -> bool needs { domain.ReadOnlyMemoryStore } fails { domain.StoreError } {
+    for m in domain.ReadOnlyMemoryStore.search(["title"], domain.Filter {}, 50)? {
+        if m.status != .Active {
+            return false
+        }
+    }
+    true
+}
+
+priv fn run(mut t: std.Tape, steps: u64) -> str needs { domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryStore } fails { domain.StoreError } {
+    let log = ""
+    for i in 0..steps {
+        let now = "2026-01-01T00:00:${10 + i}Z"
+        if t.pick(4) == 0 {
+            let id = "mem_${t.pick(6) + 1}"
+            let hard = t.pick(3) == 0
+            let r = try { domain.ReadWriteMemoryStore.delete(.Id(id), hard, now)? } catch {
+                domain.Refusal { reason } => reason,
+                domain.StoreError { detail } => fail domain.StoreError { detail },
+            }
+            log.push("$r\n")
+        } else {
+            let r = try {
+                let draft = any_draft(mut t)?
+                "${domain.ReadWriteMemoryStore.save(draft, now)?}"
+            } catch {
+                domain.Refusal { reason } => reason,
+                domain.StoreError { detail } => fail domain.StoreError { detail },
+            }
+            log.push("$r\n")
+        }
+        log.push(if only_active()? { "ok\n" } else { "inactive memory in search results\n" })
+    }
+    log.push(seen()?)
+    log
+}
+
+test "SQLite and the in-memory store agree on random histories" (seed: u64) {
+    for round in 0..4 {
+        let tape_seed = seed * 100 + round
+        let real = provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            provide { Sqlite("/w/m.db") } {
+                let t = std.tape.fresh(tape_seed)
+                run(mut t, 14)?
+            }
+        }
+        let model = provide { InMemory } {
+            let t = std.tape.fresh(tape_seed)
+            run(mut t, 14)?
+        }
+        assert real == model
+        assert !real.contains("inactive memory")
+    }
+}

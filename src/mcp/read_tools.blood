@@ -1,7 +1,7 @@
 /// Handlers for the tools that only read. Their only capability is `ReadOnlyMemoryStore`.
 namespace server
 
-@derive(std.Json) @std.Json(deny_unknown_fields)
+@derive(Copy, std.Json) @std.Json(deny_unknown_fields)
 priv struct NoArgs {}
 
 @derive(std.Json) @std.Json(deny_unknown_fields)

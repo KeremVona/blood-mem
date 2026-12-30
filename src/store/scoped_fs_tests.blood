@@ -1,0 +1,44 @@
+namespace store
+
+priv const DB: str = "/ws/memory.db"
+
+test "the store's file system reaches only the database" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws")?
+        std.sys.Fs.write("/ws/other.txt", [1])?
+        std.sys.Fs.write("/ws/memory.db.bak", [1])?
+        std.sys.Fs.write(DB, [1])?
+        provide { ScopedFs(DB, false) } {
+            assert std.sys.Fs.read(DB)?.len() == 1
+            std.sys.Fs.write("/ws/memory.db-wal", [1])?
+            for path in ["/ws/other.txt", "/ws/memory.db.bak", "/ws/x", "/etc/passwd", "/ws/memory.db/../other.txt", "/ws/.bsqlite", "/etc/.bsqlite.blood-tmp-1-1", ""] {
+                assert (try std.sys.Fs.read(path)).is_err()
+                assert (try std.sys.Fs.write(path, [1])).is_err()
+                assert (try std.sys.Fs.remove(path)).is_err()
+                assert (try std.sys.Fs.stat(path)).is_err()
+            }
+            std.sys.Fs.write("/ws/.bsqlite-spool.blood-tmp-1-1", [1])?
+            assert (try std.sys.Fs.list("/ws")).is_err()
+            assert (try std.sys.Fs.rename(DB, "/ws/y")).is_err()
+        }
+        provide { ScopedFs(DB, true) } {
+            assert std.sys.Fs.read(DB)?.len() == 1
+            assert (try std.sys.Fs.write(DB, [2])).is_err()
+            assert (try std.sys.Fs.remove(DB)).is_err()
+            assert (try std.sys.Fs.write("/ws/memory.db-wal", [2])).is_err()
+            match move (try std.sys.Fs.open(DB, .Truncate)) {
+                .Ok(opened) => {
+                    std.sys.close_quiet(move opened)
+                    assert false
+                }
+                .Err(e) => { assert e.kind == .Denied }
+            }
+            // A lock needs a writable descriptor, but nothing can be written through it.
+            let fd: std.os.Fd = std.sys.Fs.open(DB, .ReadWrite)?
+            defer std.sys.close_quiet(move fd)
+            assert (try std.sys.Fs.write_at(fd, 0, [2])).is_err()
+            assert (try std.sys.Fs.truncate(fd, 0)).is_err()
+            assert (try std.sys.Fs.write_all(fd, [2])).is_err()
+        }
+    }
+}

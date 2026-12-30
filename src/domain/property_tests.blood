@@ -1,0 +1,100 @@
+/// Properties checked on random input. A failure prints a `replay` token and a shrunk case.
+namespace domain
+
+/// Path-like text built from the pieces that matter: separators, dots, drives and names.
+priv fn any_path(mut t: std.Tape) -> str {
+    let pieces = ["..", ".", "/", "\\", "a", "src", "C:", "~", " ", "..a", "\n", "//"]
+    let out = ""
+    for _ in 0..t.pick(12) {
+        out.push(pieces[t.pick(pieces.len())])
+    }
+    out
+}
+
+test "a cleaned path never leaves the repository" {
+    verify.property(seed: 1, trials: 3000) { mut t =>
+        match clean_path(any_path(mut t)) {
+            .None => true,
+            .Some(p) => {
+                // Joining it to a root and normalizing must stay below the root, and cleaning again changes nothing.
+                let joined = std.path.normalize(std.path.join("/repo", p))
+                joined == "/repo/$p" && !p.contains("\\") && !p.split("/").contains("..") && clean_path(p) == .Some(p.clone())
+            }
+        }
+    }
+}
+
+priv fn random_text(mut t: std.Tape, alphabet: str, len: u64) -> str {
+    let out = ""
+    for _ in 0..len {
+        let i = t.pick(alphabet.len())
+        out.push(alphabet[i..i + 1])
+    }
+    out
+}
+
+priv const ALNUM: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// A well-formed fake secret of any type. The fixed `a1` gives every token a letter and a digit.
+priv fn any_secret(mut t: std.Tape) -> str {
+    match t.pick(6) {
+        0 => {
+            let body = random_text(mut t, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 16)
+            "AKIA$body"
+        }
+        1 => {
+            let body = random_text(mut t, ALNUM, 34)
+            "ghp_a1$body"
+        }
+        2 => {
+            let body = random_text(mut t, ALNUM, 40)
+            "sk-a1$body"
+        }
+        3 => {
+            let body = random_text(mut t, "0123456789", 12)
+            "xoxb-$body-abc"
+        }
+        4 => {
+            let body = random_text(mut t, ALNUM, 12)
+            "postgres://user:$body@"
+        }
+        _ => {
+            let body = random_text(mut t, ALNUM, 40)
+            "-----BEGIN PRIVATE${" KEY"}-----\n$body\n-----END PRIVATE${" KEY"}-----"
+        }
+    }
+}
+
+test "a secret is found wherever it sits, and redaction removes it" {
+    verify.property(seed: 2, trials: 1500) { mut t =>
+        let secret = any_secret(mut t)
+        let before = t.utf8(40)
+        let after = t.utf8(40)
+        let text = "$before $secret $after"
+        let clean = redact(text)
+        !find_secrets(text).is_empty() && !clean.contains(secret) && find_secrets(clean).is_empty()
+    }
+}
+
+test "reject mode never yields a draft that contains a secret" {
+    verify.property(seed: 3, trials: 800) { mut t =>
+        let secret = any_secret(mut t).replace("\n", " ")
+        let in_title = t.pick(2) == 0
+        let r = SaveRequest {
+            kind: "note",
+            title: if in_title { "about $secret" } else { "title" },
+            content: if in_title { "content" } else { "about $secret" },
+        }
+        (try check(move r, .Reject, 10_000)).is_err()
+    }
+}
+
+test "scanning and searching accept any text" {
+    verify.property(seed: 4, trials: 800) { mut t =>
+        let text = t.utf8(200)
+        let words = terms(text)
+        let short = snippet(text, words)
+        let clean = redact(text)
+        words.len() <= MAX_TERMS && short.len() <= SNIPPET_BYTES + 6 && find_secrets(clean).is_empty()
+    }
+}

@@ -10,8 +10,7 @@ pub fn clean_path(raw: str) -> Option<str> {
         return .None
     }
     let path = raw.replace("\\", "/")
-    // `C:` and `C:/x` name a drive, and `~` a home directory.
-    if path.starts_with("/") || path.starts_with("~") || (path.len() >= 2 && path.byte(1) == ':') {
+    if path.starts_with("/") {
         return .None
     }
     let kept: Vec<str> = []
@@ -23,7 +22,8 @@ pub fn clean_path(raw: str) -> Option<str> {
             kept.push(part.clone())
         }
     }
-    if kept.is_empty() {
+    // Checked after cleaning, so `./C:/x` is caught too: `C:` names a drive, and `~` a home directory.
+    if kept.is_empty() || kept[0].starts_with("~") || (kept[0].len() >= 2 && kept[0].byte(1) == ':') {
         return .None
     }
     .Some(std.text.join(kept, "/"))

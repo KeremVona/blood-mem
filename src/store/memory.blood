@@ -128,7 +128,7 @@ priv fn mem_delete(mut s: State, by: domain.MemoryRef, hard: bool, now: str) -> 
     let .Some(i) = found else { fail domain.Refusal { reason: "there is no memory with this id or key" } }
     let id = s.items[i].id.clone()
     if hard {
-        let _ = try s.items.remove(i)
+        s.items.retain { m => m.id != id }
         for m in mut s.items {
             if m.superseded_by is .Some(next) {
                 if next == id {

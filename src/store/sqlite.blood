@@ -305,7 +305,7 @@ priv fn locked_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool
 
 priv fn open_rw(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs } fails { domain.StoreError } {
     let db = bsqlite.Database.open_rw(path) catch { e => fail store_error(e) }
-    let ready = try {
+    try {
         db.set_busy_timeout(std.time.seconds(2))
         // Rollback-journal saves took about 26 ms in testing, WAL saves about 7 ms.
         let _ = db.query("PRAGMA journal_mode = WAL")?

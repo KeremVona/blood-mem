@@ -52,8 +52,9 @@ priv const SCRIPT: [(str, str); 21] = [
 
 test "both stores answer the same script alike, and correctly" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        store.prepare(DB, false)?
         feed(SCRIPT)
-        provide { store.Sqlite(DB) } { server.serve(config())? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(config())? }
         let r = replies()?
         feed(SCRIPT)
         provide { store.InMemory } { server.serve(config())? }
@@ -82,8 +83,9 @@ test "both stores answer the same script alike, and correctly" {
 
 test "read-only mode reads, and refuses both write tools" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        store.prepare(DB, false)?
         feed([("memory_save", r#"{"kind":"note","title":"Kept","content":"body"}"#)])
-        provide { store.Sqlite(DB) } { server.serve(config())? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(config())? }
         let _ = replies()?
         let before = std.sys.Fs.read(DB)?
         feed([
@@ -91,7 +93,7 @@ test "read-only mode reads, and refuses both write tools" {
             ("memory_delete", r#"{"id":"mem_1","hard":true}"#),
             ("memory_search", r#"{"query":"kept"}"#),
         ])
-        provide { store.SqliteReadOnly(DB) } { server.serve_read_only(config())? }
+        provide { store.ScopedFs(DB, true), store.SqliteReadOnly(DB) } { server.serve_read_only(config())? }
         let r = replies()?
         assert is_error(r[0]) && r[0].contains("--read-only")
         assert is_error(r[1]) && r[1].contains("--read-only")
@@ -102,6 +104,7 @@ test "read-only mode reads, and refuses both write tools" {
 
 test "a refused save changes nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        store.prepare(DB, false)?
         let token = "ghp_${"a8Zk3Lm9Qw2Xc7Vb5Nt1Ry6Ui4Op0Sd8Fg3Hj"}"
         feed([
             ("memory_save", r#"{"kind":"note","title":"old","content":"kept","key":"k"}"#),
@@ -111,7 +114,7 @@ test "a refused save changes nothing" {
             ("memory_save", r#"{"kind":"note","title":"t","content":"c","surprise":1}"#),
             ("memory_list", r#"{"include_history":true}"#),
         ])
-        provide { store.Sqlite(DB) } { server.serve(config())? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(config())? }
         let r = replies()?
         for i in 1..5 {
             assert is_error(r[i])
@@ -126,12 +129,13 @@ test "a refused save changes nothing" {
 
 test "redact mode stores the marker and not the secret" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        store.prepare(DB, false)?
         let token = "ghp_${"a8Zk3Lm9Qw2Xc7Vb5Nt1Ry6Ui4Op0Sd8Fg3Hj"}"
         feed([
             ("memory_save", "{\"kind\":\"note\",\"title\":\"t\",\"content\":\"use $token here\"}"),
             ("memory_get", r#"{"id":"mem_1"}"#),
         ])
-        provide { store.Sqlite(DB) } { server.serve(domain.Settings { secret_mode: .Redact, ..config() })? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(domain.Settings { secret_mode: .Redact, ..config() })? }
         let r = replies()?
         assert r[0].contains(r#""redacted":["github_token"]"#)
         assert r[1].contains("use [REDACTED:github_token] here")
@@ -141,14 +145,15 @@ test "redact mode stores the marker and not the secret" {
 
 test "a hard delete leaves no trace in the file" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        store.prepare(DB, false)?
         feed([
             ("memory_save", r#"{"kind":"note","title":"t","content":"zanzibarquokka"}"#),
             ("memory_save", r#"{"kind":"note","title":"u","content":"other"}"#),
         ])
-        provide { store.Sqlite(DB) } { server.serve(config())? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(config())? }
         assert holds(DB, "zanzibarquokka")?
         feed([("memory_delete", r#"{"id":"mem_1","hard":true}"#)])
-        provide { store.Sqlite(DB) } { server.serve(config())? }
+        provide { store.ScopedFs(DB, false), store.Sqlite(DB) } { server.serve(config())? }
         assert !holds(DB, "zanzibarquokka")?
     }
 }

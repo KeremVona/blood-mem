@@ -5,7 +5,7 @@ test "repository paths" {
     assert clean_path("./src//a.ts") == .Some("src/a.ts")
     assert clean_path("src\\win\\a.ts") == .Some("src/win/a.ts")
     assert clean_path("..a/b..c") == .Some("..a/b..c")
-    for raw in ["", ".", "/", "/etc/passwd", "../../etc/passwd", "a/../b", "a/..", "..", "..\\..\\x", "C:\\x", "C:x", "\\\\host\\x", "~/x", "a\nb", "a\0b"] {
+    for raw in ["", ".", "/", "/etc/passwd", "../../etc/passwd", "a/../b", "a/..", "..", "..\\..\\x", "C:\\x", "C:x", "./C:", ".//~/x", "\\\\host\\x", "~/x", "a\nb", "a\0b"] {
         assert clean_path(raw).is_none()
     }
 }

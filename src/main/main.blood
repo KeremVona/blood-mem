@@ -41,9 +41,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         let s = settings(flags)?
         store.prepare(s.db_path, s.read_only)?
         if s.read_only {
-            provide { store.SqliteReadOnly(s.db_path) } { server.serve_read_only(s)? }
+            provide { store.ScopedFs(s.db_path, true), store.SqliteReadOnly(s.db_path) } { server.serve_read_only(s)? }
         } else {
-            provide { store.Sqlite(s.db_path) } { server.serve(s)? }
+            provide { store.ScopedFs(s.db_path, false), store.Sqlite(s.db_path) } { server.serve(s)? }
         }
         0
     } catch {
