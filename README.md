@@ -1,14 +1,28 @@
 # blood-mem
 
-Project memory for coding agents: a single 4.4 MB MCP server that stores decisions, bugs and conventions in SQLite, starts in 1 to 2 ms, and cannot open a network connection, start a process or touch files outside its own database.
-It is written in [Anomaly's Blood](https://github.com/anomalyco/blood), whose compiler rejects a read-only tool that tries to write.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Blood 0.0.26](https://img.shields.io/badge/Blood-0.0.26-8b0000)
+![MCP over stdio](https://img.shields.io/badge/MCP-stdio-444)
+![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
 
-```console
-$ blood-mem --version
-0.1.0 (Blood 0.0.26)
-```
+**Project memory for coding agents, in a sandbox the compiler checks.**
 
-What an agent sees (shortened):
+blood-mem is a 4.4 MB [MCP](https://modelcontextprotocol.io) server that remembers a project's decisions, bugs and conventions in a local SQLite file, so your agent does not start from zero every session. It is written in [Anomaly's Blood](https://github.com/anomalyco/blood), where code can only use the capabilities it declares: blood-mem has no network access, starts no processes, and opens no files but its own database.
+
+- **Small and quick:** one binary that starts in 1 to 2 ms.
+- **Read tools cannot write.** That is a compile error, not a convention.
+- **Keeps secrets out:** saves containing well-known API keys, tokens, private keys or database passwords are refused or redacted.
+- **Keeps history:** a new decision replaces an old one without losing it.
+- **Stays in the project:** the database cannot be outside the folder the server starts in.
+
+[Quick start](#quick-start) · [Connect a client](#connect-a-client) · [Tools](#tools) · [How the sandbox works](#capability-boundaries) · [Benchmarks](#measured) · [Trade-offs](#pre-alpha-notes-and-trade-offs)
+
+> [!WARNING]
+> Blood is pre-alpha, and so is its SQLite library. Keep a backup of anything you cannot afford to lose.
+
+## What an agent sees
+
+Shortened:
 
 ```text
 memory_save    {"kind":"decision","key":"auth/jwt","title":"Rotate JWT keys","content":"Keys rotate weekly.","files":["src/auth/jwt.ts"]}
@@ -19,16 +33,18 @@ memory_save    {"kind":"note","title":"deploy","content":"token ghp_..."}
             -> isError: content looks like it contains a secret (github_token). Nothing was saved. Remove it and try again.
 ```
 
-## Build
+## Quick start
 
-Everything runs in one pinned Docker image, so you do not need Blood on your machine.
+You need Docker, not Blood: the image has the pinned compiler.
 
 ```sh
+git clone https://github.com/KeremVona/blood-mem
+cd blood-mem
 docker build -t blood-mem-dev .
-docker run --rm -v "$PWD:/work" blood-mem-dev blood build bloodmem.main --opt z -o build/blood-mem
+docker run --rm -v "${PWD}:/work" blood-mem-dev blood build bloodmem.main --opt z -o build/blood-mem
 ```
 
-The result is a Linux x86-64 binary (glibc, x86-64-v3). On Windows it runs in WSL 2, including with the project on a Windows drive.
+This writes `build/blood-mem`, a Linux x86-64 binary (glibc, x86-64-v3). On Windows it runs in WSL 2, including with the project on a Windows drive. macOS is not tested.
 
 ## Connect a client
 
@@ -47,13 +63,15 @@ claude mcp add blood-mem -- /path/to/blood-mem
 { "mcp": { "blood-mem": { "type": "local", "command": ["/path/to/blood-mem"], "enabled": true } } }
 ```
 
-**Cursor**, in `.cursor/mcp.json`. The `cd` makes sure the server starts in the project:
+**Cursor**, in `.cursor/mcp.json`. The `cd` makes sure the server starts in the project. Cursor's Agents Window [may not fill in `${workspaceFolder}` yet](https://forum.cursor.com/t/project-cursor-mcp-json-fails-to-expand-workspacefolder-when-molten-agents-window-is-enabled-windows/179785); if the server does not start, write the full path instead:
 
 ```json
 { "mcpServers": { "blood-mem": { "command": "sh", "args": ["-c", "cd \"$0\" && exec /path/to/blood-mem", "${workspaceFolder}"] } } }
 ```
 
 These follow each client's documented format. The server is tested by script, not yet inside each client.
+
+### Options
 
 | Flag | Default | |
 |---|---|---|
@@ -78,12 +96,19 @@ These follow each client's documented format. The server is tested by script, no
 
 In Blood, a function lists the services it `needs`, and each package has a limit (`caps`) on what it may be granted.
 
-```text
-main     Fs Clock Stdio Env   flags and wiring only
- ├─ server   Clock Stdio      MCP tools. No Fs, and no dependency on the store
- ├─ store    Fs Clock Stdio   SQLite, behind ScopedFs
- └─ domain   nothing          rules, secret scanner, and the two storage interfaces
+```mermaid
+flowchart TD
+    main["<b>main</b><br/>flags and wiring<br/>Fs · Clock · Stdio · Env"]
+    server["<b>server</b><br/>MCP tools<br/>Clock · Stdio"]
+    store["<b>store</b><br/>SQLite behind ScopedFs<br/>Fs · Clock · Stdio"]
+    domain["<b>domain</b><br/>rules, secret scanner, storage interfaces<br/>no capabilities"]
+    main --> server
+    main --> store
+    server --> domain
+    store --> domain
 ```
+
+There is no arrow from `server` to `store`: the MCP tools have no `Fs` and never see SQLite.
 
 ```blood
 pub fn read_tool(..)       needs { domain.ReadOnlyMemoryStore }
@@ -120,7 +145,7 @@ Measured by `tests/bench.py` in the Docker image. Cold start is from spawning th
 ## Tests
 
 ```sh
-docker run --rm -v "$PWD:/work" blood-mem-dev sh -c '
+docker run --rm -v "${PWD}:/work" blood-mem-dev sh -c '
   blood check && blood test && sh tests/check_capabilities.sh &&
   python3 tests/e2e.py build/blood-mem && python3 tests/bench.py build/blood-mem'
 ```
@@ -145,3 +170,7 @@ Blood 0.0.26 is pre-alpha, and `package.lock` pins it.
 - **A hand-written secret scanner.** The `regex` package would have added about 0.7 MB.
 - **MCP versions** 2025-06-18 and later. Older clients are offered 2025-11-25.
 - **Ids are a sequence** (`mem_1`), so the server needs no random source. An id is never reused.
+
+## License
+
+[MIT](LICENSE)
