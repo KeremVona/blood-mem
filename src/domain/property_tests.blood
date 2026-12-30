@@ -48,15 +48,16 @@ priv fn any_secret(mut t: std.Tape) -> str {
         }
         2 => {
             let body = random_text(mut t, ALNUM, 40)
-            "sk-a1$body"
+            // Real keys contain `-` and `_`.
+            "sk-a1${body[0..12]}-b2${body[12..24]}_c3${body[24..40]}"
         }
         3 => {
             let body = random_text(mut t, "0123456789", 12)
             "xoxb-$body-abc"
         }
         4 => {
-            let body = random_text(mut t, ALNUM, 12)
-            "postgres://user:$body@"
+            let body = random_text(mut t, "abcXYZ019'\"`/?#,!:", 12)
+            "postgres://user:p$body@"
         }
         _ => {
             let body = random_text(mut t, ALNUM, 40)

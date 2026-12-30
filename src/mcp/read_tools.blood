@@ -90,7 +90,7 @@ priv fn reply<T: std.Json>(value: T) -> mcp.Tool.Result {
 }
 
 priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { domain.Refusal } {
-    call.decode<T>() catch { e => fail domain.Refusal { reason: "invalid arguments: ${e.format()}" } }
+    call.decode<T>() catch { e => fail domain.Refusal { reason: domain.redact("invalid arguments: ${e.format()}") } }
 }
 
 /// Exactly one of `id` and `key`.

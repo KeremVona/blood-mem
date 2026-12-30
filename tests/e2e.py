@@ -88,6 +88,8 @@ def hostile_input(d):
                 dict(kind="gossip"), dict(content="x" * 32769), dict(surprise=1), dict(supersedes_id="mem_9"), dict(key="No Spaces")]:
         r = s.call("memory_save", **{"kind": "note", "title": "t", "content": "c", **bad})
         assert r.startswith("error: ") and TOKEN not in r, r
+    r = s.call("memory_save", kind="note", title="t", content="c", **{TOKEN: 1})
+    assert r.startswith("error: ") and TOKEN not in r, r
     for q in ['" OR 1=1 --', "NEAR(a b)", "title: x*", "^a", "a AND"]:
         assert "count" in s.call("memory_search", query=q), q
     assert s.call("memory_search", query="'\"*").startswith("error: ")

@@ -87,7 +87,9 @@ pub fn check(move r: SaveRequest, mode: SecretMode, max_bytes: u64) -> Draft fai
         fail Refusal { reason: "content is ${content.len()} bytes; the limit is $max_bytes" }
     }
     if key is .Some(k) {
-        scan("key", k)?
+        if k.len() <= MAX_KEY_BYTES {
+            scan("key", k)?
+        }
         if k.len() > MAX_KEY_BYTES || !is_slug(k) {
             fail Refusal { reason: "key must be 1 to $MAX_KEY_BYTES characters from a-z, 0-9, `-`, `_`, `.` and `/`" }
         }
@@ -97,7 +99,9 @@ pub fn check(move r: SaveRequest, mode: SecretMode, max_bytes: u64) -> Draft fai
     }
     let clean_tags: Vec<str> = []
     for raw in tags {
-        scan("tags", raw)?
+        if raw.len() <= MAX_TAG_BYTES {
+            scan("tags", raw)?
+        }
         let .Some(tag) = clean_tag(raw) else {
             fail Refusal { reason: "each tag must be 1 to $MAX_TAG_BYTES characters from a-z, 0-9, `-`, `_`, `.` and `/`" }
         }
@@ -107,7 +111,9 @@ pub fn check(move r: SaveRequest, mode: SecretMode, max_bytes: u64) -> Draft fai
     }
     let clean_files: Vec<str> = []
     for raw in files {
-        scan("files", raw)?
+        if raw.len() <= MAX_PATH_BYTES {
+            scan("files", raw)?
+        }
         let .Some(path) = clean_path(raw) else {
             fail Refusal { reason: "files must be paths relative to the repository, without `..`" }
         }
