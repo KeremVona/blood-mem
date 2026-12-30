@@ -1,0 +1,44 @@
+/// Decides which database path may be opened. Every path must stay inside the directory the server started in.
+namespace store
+
+priv fn is_present(path: str) -> bool needs { std.sys.Fs } {
+    // `stat` does not follow a link, so a dangling link counts as present and `resolve` then checks where it leads.
+    (try std.sys.Fs.stat(path)).is_ok()
+}
+
+/// The canonical form of `raw`, which must be inside `root`. Follows links in the part that exists, and changes nothing.
+pub fn locate(root: str, raw: str) -> str needs { std.sys.Fs } fails { domain.StoreError } {
+    let where = "--db must be inside the directory blood-mem was started in"
+    if raw.is_empty() || raw.contains("\0") || raw.split("/").contains("..") {
+        fail domain.StoreError { detail: "$where, without `..`" }
+    }
+    let base = std.sys.Fs.resolve(root) catch { _ => fail domain.StoreError { detail: "cannot read the current directory" } }
+    let head = if std.path.is_abs(raw) { std.path.normalize(raw) } else { std.path.normalize(std.path.join(base, raw)) }
+    let missing: Vec<str> = []
+    while !is_present(head) {
+        let .Ok(name) = try std.path.file_name(head) else { break }
+        let .Ok(up) = try std.path.parent(head) else { break }
+        missing.push(name)
+        head = up
+    }
+    let full = std.sys.Fs.resolve(head) catch { _ => fail domain.StoreError { detail: "cannot resolve the --db path" } }
+    while (try missing.pop()) is .Ok(name) {
+        full = std.path.join(full, name)
+    }
+    if full == base || !std.path.is_under_in(std.path.host_flavor(), full, base) {
+        fail domain.StoreError { detail: where }
+    }
+    full
+}
+
+/// Readies the path for opening. Creates the parent directory, but only for a writable server.
+pub fn prepare(path: str, read_only: bool) needs { std.sys.Fs } fails { domain.StoreError } {
+    if read_only {
+        if !is_present(path) {
+            fail domain.StoreError { detail: "there is no database at $path yet; start once without --read-only to create it" }
+        }
+        return
+    }
+    let .Ok(dir) = try std.path.parent(path) else { return }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail domain.StoreError { detail: "cannot create $dir: ${e.kind.message()}" } }
+}

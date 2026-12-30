@@ -1,0 +1,55 @@
+/// blood-mem: project memory for coding agents, over MCP. This file only parses flags and wires layers.
+namespace bloodmem
+
+priv const TOOLCHAIN: str = "0.0.26"
+
+@derive(cli.Command)
+pub struct Flags {
+    @cli.Command(value_name: "PATH", default: "./.blood-mem/memory.db", help: "Database file, inside the current directory")
+    db: str
+    @cli.Command(help: "Refuse every write and open the database read-only")
+    read_only: bool
+    @cli.Command(value_name: "N", default: "32768", help: "Largest memory content, in bytes")
+    max_bytes: u64
+    @cli.Command(value_name: "MODE", default: "reject", help: "What to do when a memory contains a secret: reject or redact")
+    secret_mode: str
+    @cli.Command(help: "Log to stderr")
+    verbose: bool
+}
+
+priv fn settings(f: Flags) -> domain.Settings needs { std.sys.Fs } fails { cli.Usage, domain.StoreError } {
+    let .Some(secret_mode) = domain.SecretMode.parse(f.secret_mode) else {
+        fail cli.refuse("--secret-mode must be reject or redact")
+    }
+    domain.Settings {
+        db_path: store.locate(".", f.db)?,
+        read_only: f.read_only,
+        secret_mode,
+        max_bytes: f.max_bytes,
+        verbose: f.verbose,
+    }
+}
+
+priv fn die(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("blood-mem: $message")
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try {
+        let flags = cli.parse_versioned<Flags>("blood-mem", "${server.VERSION} (Blood $TOOLCHAIN)", std.os.args())?
+        let s = settings(flags)?
+        store.prepare(s.db_path, s.read_only)?
+        if s.read_only {
+            provide { store.SqliteReadOnly(s.db_path) } { server.serve_read_only(s)? }
+        } else {
+            provide { store.Sqlite(s.db_path) } { server.serve_read_only(s)? }
+        }
+        0
+    } catch {
+        domain.StoreError { detail } => die(detail),
+        mcp.Error { message, .. } => die(message),
+        mcp.stdio.Error { message, .. } => die(message),
+        u => cli.report(u),
+    }
+}

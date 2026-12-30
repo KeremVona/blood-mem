@@ -1,0 +1,9 @@
+/// SQLite storage. `bsqlite` requires exactly these three capabilities.
+Package {
+    name: "store"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

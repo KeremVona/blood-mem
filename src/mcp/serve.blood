@@ -1,0 +1,31 @@
+/// The stdio loop. `serve_read_only` has no write service in its signature, so a write tool cannot be called from it.
+namespace server
+
+pub const VERSION: str = "0.1.0"
+
+priv fn new_session() -> mcp.Session fails { mcp.Error } {
+    mcp.Session.new(mcp.Session.Config.new("blood-mem", VERSION.clone()), catalog()?)?
+}
+
+/// Diagnostics go to stderr, and only with `--verbose`. Memory content is never logged.
+priv fn log(settings: domain.Settings, message: str) needs { std.sys.Stdio } {
+    if settings.verbose {
+        std.sys.Stdio.eprintln("blood-mem: $message")
+    }
+}
+
+pub fn serve_read_only(settings: domain.Settings) needs { std.sys.Stdio, domain.ReadOnlyMemoryStore } fails { mcp.Error, mcp.stdio.Error } {
+    let session = new_session()?
+    let runner = mcp.stdio.Runner.new()
+    log(settings, "serving ${settings.db_path} read-only")
+    while runner.next(mut session)? is .Some(event) {
+        if move event is .CallTool(call) {
+            log(settings, "call ${call.name}")
+            let result = read_tool(call, settings) ?? mcp.Tool.Result.error(
+                "${call.name} is not available: blood-mem was started with --read-only",
+            )
+            let _ = session.reply_tool(call.id, move result)
+        }
+    }
+    log(settings, "input closed")
+}

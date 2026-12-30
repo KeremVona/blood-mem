@@ -1,0 +1,11 @@
+/// MCP tools and the serve loop. Has no file system access and does not depend on `store`.
+Package {
+    name: "server"
+    caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+}

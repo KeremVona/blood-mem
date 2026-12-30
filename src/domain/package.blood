@@ -1,0 +1,5 @@
+/// Pure rules and types. No host access: `tests/check_capabilities.sh` also proves that nothing here asks a caller for any.
+Package {
+    name: "domain"
+    caps: []
+}

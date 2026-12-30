@@ -1,0 +1,14 @@
+/// Composition root: flags and wiring only.
+Package {
+    name: "bloodmem"
+    entry: "bloodmem.main"
+    version: "0.1.0"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "domain" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "server", caps: [.Clock, .Stdio] }
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+    ]
+}

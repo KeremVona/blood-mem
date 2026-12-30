@@ -1,0 +1,24 @@
+namespace store
+
+test "a new database is migrated and empty" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { Sqlite("/w/memory.db") } {
+            let s = domain.ReadOnlyMemoryStore.stats()?
+            assert s.total == 0
+            assert s.db_bytes > 0
+        }
+        provide { SqliteReadOnly("/w/memory.db") } {
+            assert domain.ReadOnlyMemoryStore.stats()?.total == 0
+        }
+    }
+}
+
+test "opening read-only never creates a database" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let r = try {
+            provide { SqliteReadOnly("/w/memory.db") } { let _ = domain.ReadOnlyMemoryStore.stats()? }
+        }
+        assert r.is_err()
+        assert !std.sys.Fs.exists("/w/memory.db")?
+    }
+}

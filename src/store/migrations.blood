@@ -1,0 +1,60 @@
+/// Schema versions, applied in order inside one transaction each.
+namespace store
+
+priv const V1: str = """
+CREATE TABLE memories (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    key TEXT UNIQUE,
+    kind TEXT NOT NULL CHECK (kind IN ('decision', 'bug', 'convention', 'architecture', 'note')),
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'superseded', 'deleted')),
+    superseded_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX memories_status ON memories (status);
+CREATE INDEX memories_kind ON memories (kind);
+CREATE INDEX memories_superseded_by ON memories (superseded_by);
+CREATE TABLE memory_tags (memory_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (memory_id, tag));
+CREATE INDEX memory_tags_tag ON memory_tags (tag);
+CREATE TABLE memory_files (memory_id TEXT NOT NULL, rel_path TEXT NOT NULL, PRIMARY KEY (memory_id, rel_path));
+CREATE INDEX memory_files_path ON memory_files (rel_path);
+CREATE VIRTUAL TABLE memory_fts USING fts5(title, key, tags, files, content, tokenize='porter unicode61');
+"""
+
+priv const MIGRATIONS: [str; 1] = [V1]
+
+pub const SCHEMA_VERSION: i64 = 1
+
+/// Brings `db` up to [[SCHEMA_VERSION]]. Refuses a database written by a newer blood-mem.
+priv fn migrate(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error, domain.StoreError } {
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")?
+    let found = check_version(mut db)?
+    for i in found.to_u64()..MIGRATIONS.len() {
+        db.transaction_immediate { mut tx =>
+            // Another process may have migrated while this one waited for the lock.
+            if version(mut tx)? == i.to_i64() {
+                let _ = tx.exec(MIGRATIONS[i])?
+                let _ = tx.exec("DELETE FROM schema_version")?
+                let _ = tx.exec_params("INSERT INTO schema_version (version) VALUES (?1)", [.Int(i.to_i64() + 1)])?
+            }
+        }?
+    }
+}
+
+priv fn version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("SELECT coalesce(max(version), 0) FROM schema_version")?
+    int_at(rows, 0, 0)
+}
+
+priv fn check_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error, domain.StoreError } {
+    let found = version(mut db)?
+    if found < 0 || found > SCHEMA_VERSION {
+        fail domain.StoreError {
+            detail: "database schema version $found is not supported (this build supports up to $SCHEMA_VERSION)"
+        }
+    }
+    found
+}

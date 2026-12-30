@@ -1,0 +1,62 @@
+namespace server
+
+/// Read-only store with fixed answers.
+priv layer FakeStore: domain.ReadOnlyMemoryStore {
+    fn stats() -> domain.Stats {
+        domain.Stats {
+            total: 2,
+            by_kind: [domain.Count { name: "bug", count: 2 }],
+            by_status: [domain.Count { name: "active", count: 2 }],
+            top_tags: [],
+            db_bytes: 4096,
+        }
+    }
+}
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+
+test "initialize, ping, tools/list and memory_stats over stdio" {
+    provide { FakeStore, std.sys.Stdio.Capture } {
+        for line in [
+            INIT,
+            READY,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_stats","arguments":{}}}"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text("$line\n")
+        }
+        serve_read_only(domain.Settings { db_path: "/ws/m.db" })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 4
+        assert lines[1] == r#"{"jsonrpc":"2.0","result":{},"id":2}"#
+        assert lines[2].contains("\"memory_stats\"")
+        assert lines[3].contains("\"total\":2")
+        assert !lines[3].contains("\"isError\":true")
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}
+
+test "bad input gets a JSON-RPC error and the server keeps going" {
+    provide { FakeStore, std.sys.Stdio.Capture } {
+        for line in [
+            INIT,
+            READY,
+            "{not json",
+            "[]",
+            "\"\\ud800\"",
+            r#"{"jsonrpc":"2.0","id":5,"method":"nope"}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#,
+        ] {
+            std.sys.Stdio.Capture.feed_text("$line\n")
+        }
+        serve_read_only(domain.Settings { db_path: "/ws/m.db" })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines[1].contains("-32700")
+        assert lines[lines.len() - 3].contains("-32601")
+        assert lines[lines.len() - 2].contains("-32602")
+        assert lines[lines.len() - 1] == r#"{"jsonrpc":"2.0","result":{},"id":7}"#
+    }
+}

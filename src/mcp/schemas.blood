@@ -1,0 +1,17 @@
+/// The tool registry: names, descriptions and input schemas.
+namespace server
+
+priv const STATS_SCHEMA: str = r#"{"type":"object","properties":{},"additionalProperties":false}"#
+
+priv fn read_only_hints() -> mcp.Tool.Annotations {
+    mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+}
+
+pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
+    let stats = mcp.Tool.new(
+        "memory_stats",
+        "Show how many memories exist by kind and status, the most used tags, the database size, and what this server is allowed to do.",
+        mcp.Schema.parse(STATS_SCHEMA)?,
+    )
+    mcp.Catalog.new(tools: [mcp.Tool.with_annotations(move stats, read_only_hints())])?
+}

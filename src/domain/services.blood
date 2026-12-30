@@ -1,0 +1,11 @@
+/// The storage interfaces. They live here, not in `store`, so the MCP handlers can use them without depending on SQLite or on `Fs`.
+namespace domain
+
+/// Why the storage engine could not finish an operation. `detail` never holds memory content.
+@derive(Eq, Show)
+pub struct StoreError { pub detail: str }
+
+/// Every read. Nothing here can change the database.
+pub service ReadOnlyMemoryStore {
+    fn stats() -> Stats fails { StoreError }
+}

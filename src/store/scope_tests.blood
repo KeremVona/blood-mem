@@ -1,0 +1,40 @@
+namespace store
+
+priv fn refused(raw: str) -> bool needs { std.sys.Fs } {
+    (try locate("/ws", raw)).is_err()
+}
+
+test "a database path must stay inside the workspace" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/sub")?
+        std.sys.Fs.make_dir_all("/ws-other")?
+        assert locate("/ws", "./.blood-mem/memory.db")? == "/ws/.blood-mem/memory.db"
+        assert locate("/ws", "sub/memory.db")? == "/ws/sub/memory.db"
+        assert locate("/ws", "/ws/a/b/c.db")? == "/ws/a/b/c.db"
+        for raw in ["", ".", "/", "/ws", "../../etc/passwd", "sub/../../x.db", "sub/../x.db", "/etc/passwd", "/ws-other/x.db", "a\0b"] {
+            assert refused(raw)
+        }
+    }
+}
+
+test "a link that leads outside the workspace is refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/in")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "/ws/dir")?
+        std.sys.Fs.symlink("/outside/new.db", "/ws/dangling.db")?
+        std.sys.Fs.symlink("/ws/in", "/ws/ok")?
+        assert refused("dir/memory.db")
+        assert refused("dangling.db")
+        assert locate("/ws", "ok/memory.db")? == "/ws/in/memory.db"
+    }
+}
+
+test "only a writable server creates the parent directory" {
+    provide { std.sys.MemFs } {
+        assert (try prepare("/ws/a/m.db", true)).is_err()
+        assert !std.sys.Fs.exists("/ws/a")?
+        prepare("/ws/a/m.db", false)?
+        assert std.sys.Fs.exists("/ws/a")?
+    }
+}

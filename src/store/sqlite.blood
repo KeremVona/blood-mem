@@ -1,0 +1,118 @@
+/// The SQLite layers. `SqliteReadOnly` provides no write service, and opens the file read-only as well.
+namespace store
+
+priv fn int_at(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_i64() ?? 0,
+        .None => 0,
+    }
+}
+
+priv fn text_at(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn store_error(e: bsqlite.Error) -> domain.StoreError {
+    let detail = match e {
+        .Busy => "the database is locked by another process; try again",
+        .Full => "the disk is full",
+        .Corrupt | .Truncated | .InvalidHeader => "the database file is damaged or is not a SQLite database",
+        .Io => "the database file could not be read or written",
+        _ => "database error: $e",
+    }
+    domain.StoreError { detail }
+}
+
+/// Runs `body`, turning engine failures into [[domain.StoreError]].
+priv fn counts(mut db: bsqlite.Database, sql: str) -> Vec<domain.Count> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query(sql)?
+    let out: Vec<domain.Count> = []
+    for i in 0..rows.len() {
+        out.push(domain.Count { name: text_at(rows, i, 0), count: int_at(rows, i, 1).to_u64() })
+    }
+    out
+}
+
+priv fn do_stats(mut db: bsqlite.Database) -> domain.Stats needs { std.sys.Fs } fails { bsqlite.Error } {
+    let by_kind = counts(mut db, "SELECT kind, count(*) FROM memories GROUP BY kind ORDER BY kind")?
+    let by_status = counts(mut db, "SELECT status, count(*) FROM memories GROUP BY status ORDER BY status")?
+    let top_tags = counts(
+        mut db,
+        "SELECT t.tag, count(*) AS n FROM memory_tags t JOIN memories m ON m.id = t.memory_id WHERE m.status = 'active' GROUP BY t.tag ORDER BY n DESC, t.tag LIMIT 10",
+    )?
+    let total: u64 = 0
+    for c in by_status {
+        total += c.count
+    }
+    let pages = db.query("PRAGMA page_count")?
+    let size = db.query("PRAGMA page_size")?
+    domain.Stats {
+        total,
+        by_kind,
+        by_status,
+        top_tags,
+        db_bytes: (int_at(pages, 0, 0) * int_at(size, 0, 0)).to_u64(),
+    }
+}
+
+priv fn open_rw(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs } fails { domain.StoreError } {
+    let db = bsqlite.Database.open_rw(path) catch { e => fail store_error(e) }
+    let ready = try {
+        db.set_busy_timeout(std.time.seconds(2))
+        // Rollback-journal saves took about 26 ms in testing, WAL saves about 7 ms.
+        let _ = db.query("PRAGMA journal_mode = WAL")?
+        migrate(mut db)?
+    } catch {
+        domain.StoreError { detail } => {
+            bsqlite.Database.close(move db)
+            fail domain.StoreError { detail }
+        }
+        e => {
+            bsqlite.Database.close(move db)
+            fail store_error(e)
+        }
+    }
+    std.sync.Mutex.new(move db)
+}
+
+priv fn open_ro(path: str) -> std.sync.Mutex<bsqlite.Database> needs { std.sys.Fs } fails { domain.StoreError } {
+    let db = bsqlite.Database.open(path) catch { e => fail store_error(e) }
+    try {
+        let _ = check_version(mut db)?
+    } catch {
+        domain.StoreError { detail } => {
+            bsqlite.Database.close(move db)
+            fail domain.StoreError { detail }
+        }
+        e => {
+            bsqlite.Database.close(move db)
+            fail store_error(e)
+        }
+    }
+    std.sync.Mutex.new(move db)
+}
+
+priv fn close(move m: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    bsqlite.Database.close(std.sync.Mutex.into_inner(move m))
+}
+
+pub layer Sqlite(path: str): domain.ReadOnlyMemoryStore needs { std.sys.Fs } fails { domain.StoreError } {
+    let m: std.sync.Mutex<bsqlite.Database> = open_rw(path)?
+    defer close(move m)
+
+    fn stats() -> domain.Stats fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_stats(mut db) } catch { e => fail store_error(e) }
+    }
+}
+
+pub layer SqliteReadOnly(path: str): domain.ReadOnlyMemoryStore needs { std.sys.Fs } fails { domain.StoreError } {
+    let m: std.sync.Mutex<bsqlite.Database> = open_ro(path)?
+    defer close(move m)
+
+    fn stats() -> domain.Stats fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_stats(mut db) } catch { e => fail store_error(e) }
+    }
+}

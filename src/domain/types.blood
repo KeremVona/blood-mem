@@ -1,0 +1,86 @@
+/// Types shared by every layer of blood-mem.
+namespace domain
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Decision, Bug, Convention, Architecture, Note }
+
+pub const KIND_NAMES: str = "decision, bug, convention, architecture, note"
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Decision => "decision",
+        .Bug => "bug",
+        .Convention => "convention",
+        .Architecture => "architecture",
+        .Note => "note",
+    }
+}
+
+pub fn Kind.parse(raw: str) -> Option<Kind> {
+    for k in [Kind.Decision, Kind.Bug, Kind.Convention, Kind.Architecture, Kind.Note] {
+        if k.name() == raw {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status { Active, Superseded, Deleted }
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Active => "active",
+        .Superseded => "superseded",
+        .Deleted => "deleted",
+    }
+}
+
+pub fn Status.parse(raw: str) -> Option<Status> {
+    for s in [Status.Active, Status.Superseded, Status.Deleted] {
+        if s.name() == raw {
+            return .Some(s)
+        }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum SecretMode { Reject, Redact }
+
+pub fn SecretMode.name(m: SecretMode) -> str {
+    match m {
+        .Reject => "reject",
+        .Redact => "redact",
+    }
+}
+
+pub fn SecretMode.parse(raw: str) -> Option<SecretMode> {
+    match raw {
+        "reject" => .Some(.Reject),
+        "redact" => .Some(.Redact),
+        _ => .None,
+    }
+}
+
+/// Runtime settings, fixed at startup.
+pub struct Settings {
+    pub db_path: str
+    pub read_only: bool = false
+    pub secret_mode: SecretMode = SecretMode.Reject
+    pub max_bytes: u64 = DEFAULT_MAX_BYTES
+    pub verbose: bool = false
+}
+
+pub const DEFAULT_MAX_BYTES: u64 = 32_768
+
+@derive(Eq, Show, std.Json)
+pub struct Count { pub name: str, pub count: u64 }
+
+pub struct Stats {
+    pub total: u64
+    pub by_kind: Vec<Count>
+    pub by_status: Vec<Count>
+    pub top_tags: Vec<Count>
+    pub db_bytes: u64
+}
