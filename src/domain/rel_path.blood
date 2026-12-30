@@ -1,0 +1,39 @@
+/// Repository-relative paths.
+namespace domain
+
+pub const MAX_PATH_BYTES: u64 = 512
+
+/// The canonical form of a repository-relative path, or `.None` when it could point outside the repository.
+/// `\` counts as a separator, so Windows paths cannot hide a `..`.
+pub fn clean_path(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.len() > MAX_PATH_BYTES || has_control(raw) {
+        return .None
+    }
+    let path = raw.replace("\\", "/")
+    // `C:` and `C:/x` name a drive, and `~` a home directory.
+    if path.starts_with("/") || path.starts_with("~") || (path.len() >= 2 && path.byte(1) == ':') {
+        return .None
+    }
+    let kept: Vec<str> = []
+    for part in path.split("/") {
+        if part == ".." {
+            return .None
+        }
+        if !part.is_empty() && part != "." {
+            kept.push(part.clone())
+        }
+    }
+    if kept.is_empty() {
+        return .None
+    }
+    .Some(std.text.join(kept, "/"))
+}
+
+priv fn has_control(s: str) -> bool {
+    for b in std.bytes.of_str(s) {
+        if b < ' ' || b == 0x7F {
+            return true
+        }
+    }
+    false
+}

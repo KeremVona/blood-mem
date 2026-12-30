@@ -25,7 +25,7 @@ pub fn Kind.parse(raw: str) -> Option<Kind> {
     .None
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum Status { Active, Superseded, Deleted }
 
 pub fn Status.name(s: Status) -> str {
@@ -83,4 +83,43 @@ pub struct Stats {
     pub by_status: Vec<Count>
     pub top_tags: Vec<Count>
     pub db_bytes: u64
+}
+
+/// A stored memory. Times are ISO 8601 in UTC.
+@derive(Eq, Show)
+pub struct Memory {
+    pub id: str
+    pub key: Option<str>
+    pub kind: Kind
+    pub title: str
+    pub content: str
+    pub status: Status
+    pub superseded_by: Option<str>
+    /// The ids of the memories this one superseded.
+    pub supersedes: Vec<str>
+    pub tags: Vec<str>
+    pub files: Vec<str>
+    pub created_at: str
+    pub updated_at: str
+}
+
+pub enum MemoryRef { Id { id: str }, Key { key: str } }
+
+/// Every given condition must hold. `file_path` matches as a prefix.
+pub struct Filter {
+    pub kind: Option<Kind> = .None
+    pub tag: Option<str> = .None
+    pub file_path: Option<str> = .None
+    pub include_history: bool = false
+}
+
+pub struct Listing { pub total: u64, pub items: Vec<Memory> }
+
+@derive(Eq, Show)
+pub struct Saved { pub id: str, pub created: bool }
+
+/// `ts` as ISO 8601 in UTC, to the second.
+pub fn iso_utc(ts: std.time.Timestamp) -> str {
+    let full = std.time.format_rfc3339(ts)
+    "${full[0..19]}Z"
 }

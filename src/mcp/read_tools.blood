@@ -4,6 +4,67 @@ namespace server
 @derive(std.Json) @std.Json(deny_unknown_fields)
 priv struct NoArgs {}
 
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct SearchArgs {
+    query: str
+    kind: Option<str> = .None
+    tag: Option<str> = .None
+    file_path: Option<str> = .None
+    include_history: bool = false
+    limit: u64 = 10
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct ListArgs {
+    kind: Option<str> = .None
+    tag: Option<str> = .None
+    file_path: Option<str> = .None
+    include_history: bool = false
+    limit: u64 = 20
+    offset: u64 = 0
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct GetArgs { id: Option<str> = .None, key: Option<str> = .None }
+
+/// A memory without its full content.
+@derive(std.Json)
+priv struct Brief {
+    id: str
+    key: Option<str>
+    kind: str
+    title: str
+    status: str
+    tags: Vec<str>
+    files: Vec<str>
+    snippet: str
+    updated_at: str
+}
+
+@derive(std.Json)
+priv struct SearchReply { count: u64, results: Vec<Brief> }
+
+@derive(std.Json)
+priv struct ListReply { total: u64, offset: u64, results: Vec<Brief> }
+
+@derive(std.Json)
+priv struct GetReply {
+    id: str
+    key: Option<str>
+    kind: str
+    title: str
+    content: str
+    status: str
+    tags: Vec<str>
+    files: Vec<str>
+    created_at: str
+    updated_at: str
+    /// Memories this one replaced.
+    supersedes: Vec<str>
+    /// The memory that replaced this one, and so on, up to the current one.
+    superseded_by: Vec<str>
+}
+
 @derive(std.Json)
 priv struct StatsReply {
     total: u64
@@ -28,9 +89,112 @@ priv fn reply<T: std.Json>(value: T) -> mcp.Tool.Result {
     mcp.Tool.Result.structured(value) catch { e => mcp.Tool.Result.error("could not encode the result: ${e.message}") }
 }
 
-priv fn stats_tool(settings: domain.Settings) -> mcp.Tool.Result needs { domain.ReadOnlyMemoryStore } {
-    let s = domain.ReadOnlyMemoryStore.stats() catch { e => return mcp.Tool.Result.error(e.detail) }
-    let domain.Stats { total, by_kind, by_status, top_tags, db_bytes } = move s
+priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { domain.Refusal } {
+    call.decode<T>() catch { e => fail domain.Refusal { reason: "invalid arguments: ${e.format()}" } }
+}
+
+/// Exactly one of `id` and `key`.
+priv fn memory_ref(id: Option<str>, key: Option<str>) -> domain.MemoryRef fails { domain.Refusal } {
+    match (id, key) {
+        (.Some(i), .None) => .Id(i.clone()),
+        (.None, .Some(k)) => .Key(k.clone()),
+        _ => fail domain.Refusal { reason: "give either id or key" },
+    }
+}
+
+priv fn filter(kind: Option<str>, tag: Option<str>, file_path: Option<str>, include_history: bool) -> domain.Filter fails { domain.Refusal } {
+    let f = domain.Filter { include_history }
+    if kind is .Some(raw) {
+        f.kind = domain.Kind.parse(raw)
+        if f.kind.is_none() {
+            fail domain.Refusal { reason: "kind must be one of: ${domain.KIND_NAMES}" }
+        }
+    }
+    if tag is .Some(raw) {
+        f.tag = domain.clean_tag(raw)
+        if f.tag.is_none() {
+            fail domain.Refusal { reason: "tag is not a valid tag" }
+        }
+    }
+    if file_path is .Some(raw) {
+        f.file_path = domain.clean_path(raw)
+        if f.file_path.is_none() {
+            fail domain.Refusal { reason: "file_path must be relative to the repository, without `..`" }
+        }
+    }
+    f
+}
+
+priv fn briefs(found: Vec<domain.Memory>, words: Vec<str>) -> Vec<Brief> {
+    let out: Vec<Brief> = []
+    for m in found {
+        out.push(Brief {
+            id: m.id.clone(),
+            key: m.key.clone(),
+            kind: m.kind.name(),
+            title: m.title.clone(),
+            status: m.status.name(),
+            tags: m.tags.clone(),
+            files: m.files.clone(),
+            snippet: domain.snippet(m.content, words),
+            updated_at: m.updated_at.clone(),
+        })
+    }
+    out
+}
+
+priv fn search_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { domain.ReadOnlyMemoryStore } fails { domain.Refusal, domain.StoreError } {
+    let a = args<SearchArgs>(call)?
+    let words = domain.terms(a.query)
+    if words.is_empty() {
+        fail domain.Refusal { reason: "query must contain at least one word" }
+    }
+    let f = filter(a.kind, a.tag, a.file_path, a.include_history)?
+    let found = domain.ReadOnlyMemoryStore.search(words, f, std.num.clamp(a.limit, 1, 50))?
+    reply(SearchReply { count: found.len(), results: briefs(found, words) })
+}
+
+priv fn list_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { domain.ReadOnlyMemoryStore } fails { domain.Refusal, domain.StoreError } {
+    let a = args<ListArgs>(call)?
+    let f = filter(a.kind, a.tag, a.file_path, a.include_history)?
+    let offset = std.num.min(a.offset, 1_000_000_000)
+    let page = domain.ReadOnlyMemoryStore.list(f, std.num.clamp(a.limit, 1, 100), offset)?
+    reply(ListReply { total: page.total, offset, results: briefs(page.items, []) })
+}
+
+priv fn get_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { domain.ReadOnlyMemoryStore } fails { domain.Refusal, domain.StoreError } {
+    let a = args<GetArgs>(call)?
+    let .Some(m) = domain.ReadOnlyMemoryStore.find(memory_ref(a.id, a.key)?)? else {
+        fail domain.Refusal { reason: "there is no memory with this id or key" }
+    }
+    let later: Vec<str> = []
+    let next = m.superseded_by.clone()
+    while next is .Some(id) && later.len() < 100 {
+        later.push(id.clone())
+        next = match domain.ReadOnlyMemoryStore.find(.Id(id.clone()))? {
+            .Some(n) => n.superseded_by.clone(),
+            .None => .None,
+        }
+    }
+    reply(GetReply {
+        id: m.id.clone(),
+        key: m.key.clone(),
+        kind: m.kind.name(),
+        title: m.title.clone(),
+        content: m.content.clone(),
+        status: m.status.name(),
+        tags: m.tags.clone(),
+        files: m.files.clone(),
+        created_at: m.created_at.clone(),
+        updated_at: m.updated_at.clone(),
+        supersedes: m.supersedes.clone(),
+        superseded_by: later,
+    })
+}
+
+priv fn stats_tool(call: mcp.Tool.Call, settings: domain.Settings) -> mcp.Tool.Result needs { domain.ReadOnlyMemoryStore } fails { domain.Refusal, domain.StoreError } {
+    let _ = args<NoArgs>(call)?
+    let domain.Stats { total, by_kind, by_status, top_tags, db_bytes } = domain.ReadOnlyMemoryStore.stats()?
     reply(StatsReply {
         total,
         by_kind,
@@ -47,11 +211,16 @@ priv fn stats_tool(settings: domain.Settings) -> mcp.Tool.Result needs { domain.
 
 /// Runs a read tool, or returns `.None` when `call` names another tool.
 pub fn read_tool(call: mcp.Tool.Call, settings: domain.Settings) -> Option<mcp.Tool.Result> needs { domain.ReadOnlyMemoryStore } {
-    match call.name {
-        "memory_stats" => {
-            let _ = call.decode<NoArgs>() catch { e => return .Some(mcp.Tool.Result.error("invalid arguments: ${e.format()}")) }
-            .Some(stats_tool(settings))
+    try {
+        match call.name {
+            "memory_search" => .Some(search_tool(call)?),
+            "memory_get" => .Some(get_tool(call)?),
+            "memory_list" => .Some(list_tool(call)?),
+            "memory_stats" => .Some(stats_tool(call, settings)?),
+            _ => .None,
         }
-        _ => .None,
+    } catch {
+        domain.Refusal { reason } => .Some(mcp.Tool.Result.error(reason)),
+        domain.StoreError { detail } => .Some(mcp.Tool.Result.error(detail)),
     }
 }

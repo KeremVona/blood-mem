@@ -29,3 +29,17 @@ pub fn serve_read_only(settings: domain.Settings) needs { std.sys.Stdio, domain.
     }
     log(settings, "input closed")
 }
+
+pub fn serve(settings: domain.Settings) needs { std.sys.Stdio, std.sys.Clock, domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryStore } fails { mcp.Error, mcp.stdio.Error } {
+    let session = new_session()?
+    let runner = mcp.stdio.Runner.new()
+    log(settings, "serving ${settings.db_path}")
+    while runner.next(mut session)? is .Some(event) {
+        if move event is .CallTool(call) {
+            log(settings, "call ${call.name}")
+            let result = read_tool(call, settings) ?? write_tool(call, settings) ?? mcp.Tool.Result.error("unknown tool")
+            let _ = session.reply_tool(call.id, move result)
+        }
+    }
+    log(settings, "input closed")
+}

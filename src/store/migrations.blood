@@ -21,10 +21,11 @@ CREATE TABLE memory_tags (memory_id TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KE
 CREATE INDEX memory_tags_tag ON memory_tags (tag);
 CREATE TABLE memory_files (memory_id TEXT NOT NULL, rel_path TEXT NOT NULL, PRIMARY KEY (memory_id, rel_path));
 CREATE INDEX memory_files_path ON memory_files (rel_path);
-CREATE VIRTUAL TABLE memory_fts USING fts5(title, key, tags, files, content, tokenize='porter unicode61');
 """
 
-priv const MIGRATIONS: [str; 1] = [V1]
+priv const FTS: str = "CREATE VIRTUAL TABLE memory_fts USING fts5(title, key, tags, files, content, tokenize='porter unicode61')"
+
+priv const MIGRATIONS: [str; 1] = ["$V1$FTS"]
 
 pub const SCHEMA_VERSION: i64 = 1
 

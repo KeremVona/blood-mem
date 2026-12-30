@@ -1,0 +1,137 @@
+/// Turns untrusted tool arguments into a [[Draft]]. The write service accepts nothing else.
+namespace domain
+
+/// Why a request was turned down. Never contains the secret it complains about.
+@derive(Eq, Show)
+pub struct Refusal { pub reason: str }
+
+pub const MAX_TITLE_BYTES: u64 = 200
+pub const MAX_KEY_BYTES: u64 = 100
+pub const MAX_TAG_BYTES: u64 = 50
+pub const MAX_TAGS: u64 = 20
+pub const MAX_FILES: u64 = 50
+
+/// What a client asks to save, before any check.
+pub struct SaveRequest {
+    pub key: Option<str> = .None
+    pub kind: str
+    pub title: str
+    pub content: str
+    pub tags: Vec<str> = []
+    pub files: Vec<str> = []
+    pub supersedes_id: Option<str> = .None
+}
+
+/// A memory that passed validation and the secret scan. `checked` is private, so only this namespace can build one.
+pub struct Draft {
+    pub key: Option<str>
+    pub kind: Kind
+    pub title: str
+    pub content: str
+    pub tags: Vec<str>
+    pub files: Vec<str>
+    pub supersedes_id: Option<str>
+    /// The types of secret that were replaced.
+    pub redacted: Vec<str>
+    priv checked: bool
+}
+
+priv fn is_slug(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for b in std.bytes.of_str(s) {
+        if !(is_lower(b) || is_digit(b) || b == '-' || b == '_' || b == '.' || b == '/') {
+            return false
+        }
+    }
+    true
+}
+
+/// Lowercases ASCII and trims. `.None` when the result is not a tag.
+pub fn clean_tag(raw: str) -> Option<str> {
+    let tag = std.text.ascii_lower_str(raw.trim())
+    if tag.len() > MAX_TAG_BYTES || !is_slug(tag) { .None } else { .Some(tag) }
+}
+
+priv fn scan(field: str, text: str) fails { Refusal } {
+    let found = find_secrets(text)
+    if !found.is_empty() {
+        fail Refusal { reason: "$field looks like it contains a secret (${found[0].kind.name()}). Nothing was saved. Remove it and try again." }
+    }
+}
+
+/// Adds the type of each secret in `text` to `types`, once.
+priv fn note_types(mut types: Vec<str>, text: str) {
+    for f in find_secrets(text) {
+        if !types.contains(f.kind.name()) {
+            types.push(f.kind.name())
+        }
+    }
+}
+
+/// Checks a request. Titles and contents are redacted in [[SecretMode.Redact]]; a secret in any other field is always refused.
+pub fn check(move r: SaveRequest, mode: SecretMode, max_bytes: u64) -> Draft fails { Refusal } {
+    let SaveRequest { key, kind, title, content, tags, files, supersedes_id } = move r
+    let .Some(known) = Kind.parse(kind) else {
+        fail Refusal { reason: "kind must be one of: $KIND_NAMES" }
+    }
+    let name = title.trim().clone()
+    if name.is_empty() || name.len() > MAX_TITLE_BYTES || has_control(name) {
+        fail Refusal { reason: "title must be one line of 1 to $MAX_TITLE_BYTES bytes" }
+    }
+    if content.trim().is_empty() {
+        fail Refusal { reason: "content must not be empty" }
+    }
+    if content.len() > max_bytes {
+        fail Refusal { reason: "content is ${content.len()} bytes; the limit is $max_bytes" }
+    }
+    if key is .Some(k) {
+        scan("key", k)?
+        if k.len() > MAX_KEY_BYTES || !is_slug(k) {
+            fail Refusal { reason: "key must be 1 to $MAX_KEY_BYTES characters from a-z, 0-9, `-`, `_`, `.` and `/`" }
+        }
+    }
+    if tags.len() > MAX_TAGS || files.len() > MAX_FILES {
+        fail Refusal { reason: "at most $MAX_TAGS tags and $MAX_FILES files are allowed" }
+    }
+    let clean_tags: Vec<str> = []
+    for raw in tags {
+        scan("tags", raw)?
+        let .Some(tag) = clean_tag(raw) else {
+            fail Refusal { reason: "each tag must be 1 to $MAX_TAG_BYTES characters from a-z, 0-9, `-`, `_`, `.` and `/`" }
+        }
+        if !clean_tags.contains(tag) {
+            clean_tags.push(tag)
+        }
+    }
+    let clean_files: Vec<str> = []
+    for raw in files {
+        scan("files", raw)?
+        let .Some(path) = clean_path(raw) else {
+            fail Refusal { reason: "files must be paths relative to the repository, without `..`" }
+        }
+        if !clean_files.contains(path) {
+            clean_files.push(path)
+        }
+    }
+    let redacted: Vec<str> = []
+    if mode == .Reject {
+        scan("title", name)?
+        scan("content", content)?
+    } else {
+        note_types(mut redacted, name)
+        note_types(mut redacted, content)
+    }
+    Draft {
+        key,
+        kind: known,
+        title: if redacted.is_empty() { name } else { redact(name) },
+        content: if redacted.is_empty() { content } else { redact(content) },
+        tags: clean_tags,
+        files: clean_files,
+        supersedes_id,
+        redacted,
+        checked: true,
+    }
+}

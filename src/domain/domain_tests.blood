@@ -1,0 +1,61 @@
+namespace domain
+
+test "repository paths" {
+    assert clean_path("src/a.ts") == .Some("src/a.ts")
+    assert clean_path("./src//a.ts") == .Some("src/a.ts")
+    assert clean_path("src\\win\\a.ts") == .Some("src/win/a.ts")
+    assert clean_path("..a/b..c") == .Some("..a/b..c")
+    for raw in ["", ".", "/", "/etc/passwd", "../../etc/passwd", "a/../b", "a/..", "..", "..\\..\\x", "C:\\x", "C:x", "\\\\host\\x", "~/x", "a\nb", "a\0b"] {
+        assert clean_path(raw).is_none()
+    }
+}
+
+test "search terms carry no operators" {
+    assert terms("JWT  auth-token, jwt") == ["jwt", "auth", "token"]
+    assert terms("a AND \"b* OR (c) NEAR/2 ^d:e") == ["a", "and", "b", "or", "c", "near", "2", "d", "e"]
+    assert terms("Über 日本") == ["über", "日本"]
+    assert terms("\"*-()").is_empty()
+}
+
+test "a snippet shows the match on one line" {
+    let filler = std.text.join(Vec.filled(60, "word"), " ")
+    let s = snippet("$filler\nthe  needle is here $filler", ["needle"])
+    assert s.contains("the needle is here")
+    assert s.starts_with("...") && s.ends_with("...")
+    assert snippet("short", []) == "short"
+    // Cuts fall between characters.
+    assert snippet(std.text.join(Vec.filled(200, "日"), ""), ["x"]).ends_with("...")
+}
+
+priv fn request() -> SaveRequest {
+    SaveRequest { kind: "note", title: "t", content: "c" }
+}
+
+test "a draft is normalized" {
+    let d = check(SaveRequest { key: .Some("auth/jwt"), tags: [" Security ", "security"], files: ["./a", "a"], ..request() }, .Reject, 10)?
+    assert d.tags == ["security"]
+    assert d.files == ["a"]
+}
+
+test "bad requests are refused" {
+    assert (try check(SaveRequest { kind: "idea", ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { title: " ", ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { title: "a\nb", ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { content: "", ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { content: "12345678901", ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { key: .Some("Not A Slug"), ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { tags: ["no spaces"], ..request() }, .Reject, 10)).is_err()
+    assert (try check(SaveRequest { files: ["../../etc/passwd"], ..request() }, .Reject, 10)).is_err()
+}
+
+test "redact mode still refuses a secret in a key, tag or file" {
+    let secret = "akia/sk-a8zk3lm9qw2xc7vb5nt1ry6ui4op0"
+    assert (try check(SaveRequest { key: .Some(secret.clone()), ..request() }, .Redact, 99)).is_err()
+    assert (try check(SaveRequest { tags: [secret.clone()], ..request() }, .Redact, 99)).is_err()
+    assert (try check(SaveRequest { files: [secret], ..request() }, .Redact, 99)).is_err()
+}
+
+test "times are ISO 8601 UTC to the second" {
+    assert iso_utc(std.time.Timestamp { ns: 0 }) == "1970-01-01T00:00:00Z"
+    assert iso_utc(std.time.Timestamp { ns: 1_500_000_000 }) == "1970-01-01T00:00:01Z"
+}

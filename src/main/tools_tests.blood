@@ -1,0 +1,167 @@
+/// The whole stack over stdio, once on SQLite (in an in-memory file system) and once on the in-memory store.
+namespace bloodmem
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+priv const DB: str = "/ws/memory.db"
+
+priv fn feed(calls: [(str, str)]) needs { std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.CaptureControl.feed_text("$INIT\n$READY\n")
+    for c in calls {
+        let name = c.0
+        let args = c.1
+        std.sys.Stdio.CaptureControl.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}\n")
+    }
+}
+
+/// The replies to the calls, without the reply to `initialize`.
+priv fn replies() -> Vec<str> needs { std.sys.Stdio.CaptureControl } fails { std.Malformed } {
+    let lines = std.sys.Stdio.CaptureControl.stdout_text()?.lines()
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    lines.slice(1, lines.len())
+}
+
+priv fn is_error(line: str) -> bool { line.contains("\"isError\":true") }
+
+priv fn config() -> domain.Settings { domain.Settings { db_path: DB.clone() } }
+
+/// The script both stores must answer alike.
+priv const SCRIPT: [(str, str); 21] = [
+    ("memory_save", r#"{"kind":"decision","title":"Rotate JWT keys","content":"Rotation happens weekly","key":"auth/jwt","tags":["Security"],"files":["src/auth/jwt.ts"]}"#),
+    ("memory_save", r#"{"kind":"bug","title":"Logger drops lines","content":"Flush before exit"}"#),
+    ("memory_search", r#"{"query":"jwt rotation"}"#),
+    ("memory_search", r#"{"query":"jwt","kind":"bug"}"#),
+    ("memory_search", r#"{"query":"jwt","tag":"security","file_path":"src/auth"}"#),
+    ("memory_save", r#"{"kind":"decision","title":"Rotate JWT keys daily","content":"Weekly was too slow","key":"auth/jwt","supersedes_id":"mem_1"}"#),
+    ("memory_get", r#"{"id":"mem_1"}"#),
+    ("memory_get", r#"{"key":"auth/jwt"}"#),
+    ("memory_save", r#"{"kind":"note","title":"x","content":"y","supersedes_id":"mem_1"}"#),
+    ("memory_save", r#"{"kind":"note","title":"x","content":"y","supersedes_id":"mem_99"}"#),
+    ("memory_save", r#"{"kind":"decision","title":"Rotate JWT keys hourly","content":"Daily was too slow","key":"auth/jwt"}"#),
+    ("memory_delete", r#"{"id":"mem_2"}"#),
+    ("memory_search", r#"{"query":"logger"}"#),
+    ("memory_search", r#"{"query":"logger","include_history":true}"#),
+    ("memory_list", r#"{}"#),
+    ("memory_list", r#"{"include_history":true,"limit":1,"offset":1}"#),
+    ("memory_delete", r#"{"id":"mem_2","hard":true}"#),
+    ("memory_get", r#"{"id":"mem_2"}"#),
+    ("memory_get", r#"{"id":"mem_1","key":"auth/jwt"}"#),
+    ("memory_delete", r#"{"id":"mem_3","hard":true}"#),
+    ("memory_get", r#"{"id":"mem_1"}"#),
+]
+
+test "both stores answer the same script alike, and correctly" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        feed(SCRIPT)
+        provide { store.Sqlite(DB) } { server.serve(config())? }
+        let r = replies()?
+        feed(SCRIPT)
+        provide { store.InMemory } { server.serve(config())? }
+        let other = replies()?
+        assert r.len() == SCRIPT.len()
+        for i in 0..r.len() {
+            assert r[i] == other[i]
+        }
+        assert r[0].contains(r#""id":"mem_1","created":true"#)
+        assert r[2].contains(r#""count":1"#) && r[2].contains("mem_1")
+        assert r[3].contains(r#""count":0"#)
+        assert r[4].contains(r#""count":1"#)
+        // The key moved to the new memory, and lineage reads both ways.
+        assert r[5].contains(r#""id":"mem_3","created":true,"superseded":"mem_1""#)
+        assert r[6].contains(r#""status":"superseded""#) && r[6].contains(r#""superseded_by":["mem_3"]"#)
+        assert r[7].contains(r#""id":"mem_3""#) && r[7].contains(r#""supersedes":["mem_1"]"#)
+        assert is_error(r[8]) && is_error(r[9])
+        assert r[10].contains(r#""id":"mem_3","created":false"#)
+        assert r[12].contains(r#""count":0"#) && r[13].contains(r#""count":1"#)
+        assert r[14].contains(r#""total":1"#) && r[15].contains(r#""total":3"#)
+        assert is_error(r[17]) && is_error(r[18])
+        assert r[20].contains(r#""superseded_by":[]"#)
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}
+
+test "read-only mode reads, and refuses both write tools" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        feed([("memory_save", r#"{"kind":"note","title":"Kept","content":"body"}"#)])
+        provide { store.Sqlite(DB) } { server.serve(config())? }
+        let _ = replies()?
+        let before = std.sys.Fs.read(DB)?
+        feed([
+            ("memory_save", r#"{"kind":"note","title":"x","content":"y"}"#),
+            ("memory_delete", r#"{"id":"mem_1","hard":true}"#),
+            ("memory_search", r#"{"query":"kept"}"#),
+        ])
+        provide { store.SqliteReadOnly(DB) } { server.serve_read_only(config())? }
+        let r = replies()?
+        assert is_error(r[0]) && r[0].contains("--read-only")
+        assert is_error(r[1]) && r[1].contains("--read-only")
+        assert r[2].contains(r#""count":1"#)
+        assert std.sys.Fs.read(DB)? == before
+    }
+}
+
+test "a refused save changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let token = "ghp_${"a8Zk3Lm9Qw2Xc7Vb5Nt1Ry6Ui4Op0Sd8Fg3Hj"}"
+        feed([
+            ("memory_save", r#"{"kind":"note","title":"old","content":"kept","key":"k"}"#),
+            ("memory_save", "{\"kind\":\"note\",\"title\":\"new\",\"content\":\"$token\",\"key\":\"k\",\"supersedes_id\":\"mem_1\"}"),
+            ("memory_save", "{\"kind\":\"note\",\"title\":\"$token\",\"content\":\"c\"}"),
+            ("memory_save", r#"{"kind":"note","title":"t","content":"c","files":["../../etc/passwd"]}"#),
+            ("memory_save", r#"{"kind":"note","title":"t","content":"c","surprise":1}"#),
+            ("memory_list", r#"{"include_history":true}"#),
+        ])
+        provide { store.Sqlite(DB) } { server.serve(config())? }
+        let r = replies()?
+        for i in 1..5 {
+            assert is_error(r[i])
+            // The reply names the type of secret, never the secret.
+            assert !r[i].contains(token)
+        }
+        assert r[1].contains("github_token")
+        assert r[5].contains(r#""total":1"#) && r[5].contains(r#""status":"active""#)
+        assert !holds(DB, token)?
+    }
+}
+
+test "redact mode stores the marker and not the secret" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let token = "ghp_${"a8Zk3Lm9Qw2Xc7Vb5Nt1Ry6Ui4Op0Sd8Fg3Hj"}"
+        feed([
+            ("memory_save", "{\"kind\":\"note\",\"title\":\"t\",\"content\":\"use $token here\"}"),
+            ("memory_get", r#"{"id":"mem_1"}"#),
+        ])
+        provide { store.Sqlite(DB) } { server.serve(domain.Settings { secret_mode: .Redact, ..config() })? }
+        let r = replies()?
+        assert r[0].contains(r#""redacted":["github_token"]"#)
+        assert r[1].contains("use [REDACTED:github_token] here")
+        assert !holds(DB, token)?
+    }
+}
+
+test "a hard delete leaves no trace in the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        feed([
+            ("memory_save", r#"{"kind":"note","title":"t","content":"zanzibarquokka"}"#),
+            ("memory_save", r#"{"kind":"note","title":"u","content":"other"}"#),
+        ])
+        provide { store.Sqlite(DB) } { server.serve(config())? }
+        assert holds(DB, "zanzibarquokka")?
+        feed([("memory_delete", r#"{"id":"mem_1","hard":true}"#)])
+        provide { store.Sqlite(DB) } { server.serve(config())? }
+        assert !holds(DB, "zanzibarquokka")?
+    }
+}
+
+/// Do the raw bytes of the database or its write-ahead log contain `text`?
+priv fn holds(path: str, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in [path.clone(), "$path-wal"] {
+        if std.sys.Fs.exists(file)? {
+            let raw = std.sys.Fs.read(file)?
+            if std.bytes.find(raw, 0, raw.len(), std.bytes.of_str(text)) < raw.len() {
+                return true
+            }
+        }
+    }
+    false
+}

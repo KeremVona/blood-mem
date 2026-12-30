@@ -1,0 +1,58 @@
+/// Turns free text into safe search terms, and builds snippets.
+namespace domain
+
+pub const MAX_TERMS: u64 = 12
+
+/// The words of `query`, lowercased and without duplicates. Punctuation separates words, so no search operator survives.
+pub fn terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = std.bytes.of_str(std.text.lower(query))
+    let word = std.bytes.Bytes.new()
+    for i in 0..=d.len() {
+        if i < d.len() && (is_alnum(d[i]) || d[i] >= 0x80) {
+            word.push_byte(d[i])
+            continue
+        }
+        if !word.is_empty() && out.len() < MAX_TERMS {
+            let term = word.to_str() ?? ""
+            if !term.is_empty() && !out.contains(term) {
+                out.push(term)
+            }
+        }
+        word.clear()
+    }
+    out
+}
+
+pub const SNIPPET_BYTES: u64 = 160
+
+/// About [[SNIPPET_BYTES]] of `content` around the first term that appears in it, on one line.
+pub fn snippet(content: str, words: Vec<str>) -> str {
+    let low = std.text.ascii_lower_str(content)
+    let hit: u64 = 0
+    let found = false
+    for w in words {
+        if !found {
+            if (try low.find(w)) is .Ok(at) {
+                hit = at
+                found = true
+            }
+        }
+    }
+    let lo = content.floor_char_boundary(if hit > SNIPPET_BYTES / 4 { hit - SNIPPET_BYTES / 4 } else { 0 })
+    let hi = content.floor_char_boundary(std.num.min(lo + SNIPPET_BYTES, content.len()))
+    let out = if lo > 0 { "..." } else { "" }
+    let gap = false
+    let body = content[lo..hi]
+    for word in std.text.split_whitespace(body) {
+        if gap {
+            out.push(" ")
+        }
+        out.push(word)
+        gap = true
+    }
+    if hi < content.len() {
+        out.push("...")
+    }
+    out
+}

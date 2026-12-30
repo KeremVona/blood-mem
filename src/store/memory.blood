@@ -1,0 +1,233 @@
+/// The same services on a plain list, for tests. The store tests run both implementations and compare them.
+namespace store
+
+priv struct State { items: Vec<domain.Memory>, next: u64 }
+
+priv fn at(s: State, by: domain.MemoryRef) -> Option<u64> {
+    for i in 0..s.items.len() {
+        let hit = match by {
+            .Id(id) => s.items[i].id == id,
+            .Key(key) => match s.items[i].key { .Some(k) => k == key, .None => false },
+        }
+        if hit {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn with_lineage(s: State, i: u64) -> domain.Memory {
+    let m = s.items[i].clone()
+    m.supersedes = []
+    for other in s.items {
+        if other.superseded_by is .Some(id) {
+            if id == m.id {
+                m.supersedes.push(other.id.clone())
+            }
+        }
+    }
+    m
+}
+
+priv fn accepts(m: domain.Memory, f: domain.Filter) -> bool {
+    let kind_ok = match f.kind { .Some(k) => k == m.kind, .None => true }
+    let tag_ok = match f.tag { .Some(t) => m.tags.contains(t), .None => true }
+    let path_ok = match f.file_path {
+        .Some(p) => {
+            let any = false
+            for path in m.files {
+                if path.starts_with(p) {
+                    any = true
+                }
+            }
+            any
+        }
+        .None => true,
+    }
+    domain.is_visible(m.status, f.include_history) && kind_ok && tag_ok && path_ok
+}
+
+/// Matching items, newest first.
+priv fn matching(s: State, f: domain.Filter) -> Vec<domain.Memory> {
+    let out: Vec<domain.Memory> = []
+    for i in 0..s.items.len() {
+        if accepts(s.items[i], f) {
+            out.push(with_lineage(s, i))
+        }
+    }
+    out.sort_by { a, b =>
+        match b.updated_at.cmp(a.updated_at) {
+            .Equal => b.id.len().cmp(a.id.len()).then(b.id.cmp(a.id)),
+            other => other,
+        }
+    }
+    out
+}
+
+priv fn node_at(s: State, i: Option<u64>) -> Option<domain.Node> {
+    match i {
+        .Some(n) => .Some(domain.Node { id: s.items[n].id.clone(), status: s.items[n].status, superseded_by: s.items[n].superseded_by.clone() }),
+        .None => .None,
+    }
+}
+
+priv fn set_node(mut s: State, i: u64, n: domain.Node, now: str) {
+    s.items[i].status = n.status
+    s.items[i].superseded_by = n.superseded_by.clone()
+    s.items[i].updated_at = now.clone()
+}
+
+priv fn mem_save(mut s: State, d: domain.Draft, now: str) -> domain.Saved fails { domain.Refusal } {
+    let holder: Option<u64> = match d.key { .Some(k) => at(s, .Key(k.clone())), .None => .None }
+    let target: Option<u64> = match d.supersedes_id { .Some(id) => at(s, .Id(id.clone())), .None => .None }
+    if d.supersedes_id.is_some() && target.is_none() {
+        fail domain.Refusal { reason: "supersedes_id: there is no memory with this id" }
+    }
+    let plan = domain.plan_save(node_at(s, holder), node_at(s, target))?
+    let tags = d.tags.clone()
+    let files = d.files.clone()
+    tags.sort()
+    files.sort()
+    let fresh = domain.Memory {
+        id: "mem_${s.next}",
+        key: d.key.clone(),
+        kind: d.kind,
+        title: d.title.clone(),
+        content: d.content.clone(),
+        status: .Active,
+        superseded_by: .None,
+        supersedes: [],
+        tags,
+        files,
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    }
+    let saved = domain.Saved { id: fresh.id.clone(), created: true }
+    if plan is .Update {
+        let .Some(h) = holder else { fail domain.Refusal { reason: "unreachable" } }
+        fresh.id = s.items[h].id.clone()
+        fresh.created_at = s.items[h].created_at.clone()
+        saved = domain.Saved { id: fresh.id.clone(), created: false }
+        s.items[h] = fresh
+    } else {
+        if holder is .Some(h) {
+            s.items[h].key = .None
+        }
+        s.items.push(fresh)
+        s.next += 1
+    }
+    if target is .Some(t) {
+        let .Some(n) = node_at(s, target) else { return saved }
+        set_node(mut s, t, domain.supersede(n, saved.id), now)
+    }
+    saved
+}
+
+priv fn mem_delete(mut s: State, by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.Refusal } {
+    let found = at(s, by)
+    let .Some(i) = found else { fail domain.Refusal { reason: "there is no memory with this id or key" } }
+    let id = s.items[i].id.clone()
+    if hard {
+        let _ = try s.items.remove(i)
+        for m in mut s.items {
+            if m.superseded_by is .Some(next) {
+                if next == id {
+                    m.superseded_by = .None
+                }
+            }
+        }
+        return id
+    }
+    let .Some(n) = node_at(s, found) else { return id }
+    set_node(mut s, i, domain.soft_delete(n), now)
+    id
+}
+
+priv fn mem_search(s: State, words: Vec<str>, f: domain.Filter, limit: u64) -> Vec<domain.Memory> {
+    let scored: Vec<(u64, domain.Memory)> = []
+    for m in matching(s, f) {
+        let text = std.text.lower("${m.title} ${m.content} ${std.text.join(m.tags, " ")}")
+        let score: u64 = 0
+        for w in words {
+            if text.contains(w) {
+                score += 1
+            }
+        }
+        if score > 0 {
+            scored.push((score, m.clone()))
+        }
+    }
+    scored.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<domain.Memory> = []
+    for pair in scored {
+        if out.len() < limit {
+            out.push(pair.1.clone())
+        }
+    }
+    out
+}
+
+priv fn mem_stats(s: State) -> domain.Stats {
+    let by_kind: Map<str, u64> = Map.new()
+    let by_status: Map<str, u64> = Map.new()
+    let tags: Map<str, u64> = Map.new()
+    for m in s.items {
+        by_kind.insert(m.kind.name(), (by_kind.get(m.kind.name()) ?? 0) + 1)
+        by_status.insert(m.status.name(), (by_status.get(m.status.name()) ?? 0) + 1)
+        if m.status == .Active {
+            for t in m.tags {
+                tags.insert(t.clone(), (tags.get(t) ?? 0) + 1)
+            }
+        }
+    }
+    let top = tally(tags)
+    top.sort_by { a, b => b.count.cmp(a.count).then(a.name.cmp(b.name)) }
+    top.truncate(10)
+    domain.Stats { total: s.items.len(), by_kind: tally(by_kind), by_status: tally(by_status), top_tags: top, db_bytes: 0 }
+}
+
+/// Counts sorted by name.
+priv fn tally(m: Map<str, u64>) -> Vec<domain.Count> {
+    let out: Vec<domain.Count> = []
+    for name in m.keys_view() {
+        out.push(domain.Count { name: name.clone(), count: m.get(name) ?? 0 })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+pub layer InMemory(): domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryStore {
+    let m: std.sync.Mutex<State> = std.sync.Mutex.new(State { items: [], next: 1 })
+
+    fn stats() -> domain.Stats { std.sync.Mutex.with(m) { mut s => mem_stats(s) } }
+
+    fn find(by: domain.MemoryRef) -> Option<domain.Memory> {
+        std.sync.Mutex.with(m) { mut s =>
+            match at(s, by) {
+                .Some(i) => .Some(with_lineage(s, i)),
+                .None => .None,
+            }
+        }
+    }
+
+    fn list(filter: domain.Filter, limit: u64, offset: u64) -> domain.Listing {
+        std.sync.Mutex.with(m) { mut s =>
+            let all = matching(s, filter)
+            let lo = std.num.min(offset, all.len())
+            let hi = std.num.min(lo + limit, all.len())
+            domain.Listing { total: all.len(), items: all.slice(lo, hi) }
+        }
+    }
+
+    fn search(words: Vec<str>, filter: domain.Filter, limit: u64) -> Vec<domain.Memory> {
+        std.sync.Mutex.with(m) { mut s => mem_search(s, words, filter, limit) }
+    }
+
+    fn save(draft: domain.Draft, now: str) -> domain.Saved fails { domain.Refusal } {
+        std.sync.Mutex.with(m) { mut s => mem_save(mut s, draft, now)? }
+    }
+
+    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.Refusal } {
+        std.sync.Mutex.with(m) { mut s => mem_delete(mut s, by, hard, now)? }
+    }
+}

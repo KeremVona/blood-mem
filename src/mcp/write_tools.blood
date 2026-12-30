@@ -1,0 +1,65 @@
+/// Handlers for the tools that change memories. Only these name `ReadWriteMemoryStore` and `Clock`.
+namespace server
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct SaveArgs {
+    title: str
+    content: str
+    kind: str
+    key: Option<str> = .None
+    tags: Vec<str> = []
+    files: Vec<str> = []
+    supersedes_id: Option<str> = .None
+}
+
+@derive(std.Json) @std.Json(deny_unknown_fields)
+priv struct DeleteArgs { id: Option<str> = .None, key: Option<str> = .None, hard: bool = false }
+
+@derive(std.Json)
+priv struct SaveReply {
+    id: str
+    created: bool
+    superseded: Option<str>
+    /// The types of secret that were replaced before saving.
+    redacted: Vec<str>
+}
+
+@derive(std.Json)
+priv struct DeleteReply { id: str, erased: bool }
+
+priv fn now() -> str needs { std.sys.Clock } {
+    domain.iso_utc(std.sys.Clock.wall())
+}
+
+priv fn save_tool(call: mcp.Tool.Call, settings: domain.Settings) -> mcp.Tool.Result needs { domain.ReadWriteMemoryStore, std.sys.Clock } fails { domain.Refusal, domain.StoreError } {
+    let SaveArgs { title, content, kind, key, tags, files, supersedes_id } = args<SaveArgs>(call)?
+    let request = domain.SaveRequest { key, kind, title, content, tags, files, supersedes_id }
+    let draft = domain.check(move request, settings.secret_mode, settings.max_bytes)?
+    let saved = domain.ReadWriteMemoryStore.save(draft, now())?
+    reply(SaveReply {
+        id: saved.id.clone(),
+        created: saved.created,
+        superseded: draft.supersedes_id.clone(),
+        redacted: draft.redacted.clone(),
+    })
+}
+
+priv fn delete_tool(call: mcp.Tool.Call) -> mcp.Tool.Result needs { domain.ReadWriteMemoryStore, std.sys.Clock } fails { domain.Refusal, domain.StoreError } {
+    let a = args<DeleteArgs>(call)?
+    let id = domain.ReadWriteMemoryStore.delete(memory_ref(a.id, a.key)?, a.hard, now())?
+    reply(DeleteReply { id, erased: a.hard })
+}
+
+/// Runs a write tool, or returns `.None` when `call` names another tool.
+pub fn write_tool(call: mcp.Tool.Call, settings: domain.Settings) -> Option<mcp.Tool.Result> needs { domain.ReadWriteMemoryStore, std.sys.Clock } {
+    try {
+        match call.name {
+            "memory_save" => .Some(save_tool(call, settings)?),
+            "memory_delete" => .Some(delete_tool(call)?),
+            _ => .None,
+        }
+    } catch {
+        domain.Refusal { reason } => .Some(mcp.Tool.Result.error(reason)),
+        domain.StoreError { detail } => .Some(mcp.Tool.Result.error(detail)),
+    }
+}

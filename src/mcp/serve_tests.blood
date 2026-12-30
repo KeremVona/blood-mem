@@ -11,6 +11,9 @@ priv layer FakeStore: domain.ReadOnlyMemoryStore {
             db_bytes: 4096,
         }
     }
+    fn find(_by: domain.MemoryRef) -> Option<domain.Memory> { .None }
+    fn list(_filter: domain.Filter, _limit: u64, _offset: u64) -> domain.Listing { domain.Listing { total: 0, items: [] } }
+    fn search(_words: Vec<str>, _filter: domain.Filter, _limit: u64) -> Vec<domain.Memory> { [] }
 }
 
 priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#

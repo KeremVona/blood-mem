@@ -26,7 +26,6 @@ priv fn store_error(e: bsqlite.Error) -> domain.StoreError {
     domain.StoreError { detail }
 }
 
-/// Runs `body`, turning engine failures into [[domain.StoreError]].
 priv fn counts(mut db: bsqlite.Database, sql: str) -> Vec<domain.Count> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = db.query(sql)?
     let out: Vec<domain.Count> = []
@@ -55,6 +54,252 @@ priv fn do_stats(mut db: bsqlite.Database) -> domain.Stats needs { std.sys.Fs } 
         by_status,
         top_tags,
         db_bytes: (int_at(pages, 0, 0) * int_at(size, 0, 0)).to_u64(),
+    }
+}
+
+priv const COLUMNS: str = "m.id, m.key, m.kind, m.title, m.content, m.status, m.superseded_by, m.created_at, m.updated_at"
+
+priv fn text_or_null(rows: bsqlite.RowSet, row: u64, col: u64) -> Option<str> {
+    match rows.cell(row, col) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn strings(mut db: bsqlite.Database, sql: str, id: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(sql, [bsqlite.OwnedVal.text(id)])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        out.push(text_at(rows, i, 0))
+    }
+    out
+}
+
+/// Reads memories from rows that start with [[COLUMNS]].
+priv fn memories(mut db: bsqlite.Database, rows: bsqlite.RowSet) -> Vec<domain.Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<domain.Memory> = []
+    for i in 0..rows.len() {
+        let id = text_at(rows, i, 0)
+        let .Some(kind) = domain.Kind.parse(text_at(rows, i, 2)) else { fail .Corrupt }
+        let .Some(status) = domain.Status.parse(text_at(rows, i, 5)) else { fail .Corrupt }
+        let tags = strings(mut db, "SELECT tag FROM memory_tags WHERE memory_id = ?1 ORDER BY tag", id)?
+        let files = strings(mut db, "SELECT rel_path FROM memory_files WHERE memory_id = ?1 ORDER BY rel_path", id)?
+        let supersedes = strings(mut db, "SELECT id FROM memories WHERE superseded_by = ?1 ORDER BY seq", id)?
+        out.push(domain.Memory {
+            id,
+            key: text_or_null(rows, i, 1),
+            kind,
+            title: text_at(rows, i, 3),
+            content: text_at(rows, i, 4),
+            status,
+            superseded_by: text_or_null(rows, i, 6),
+            supersedes,
+            tags,
+            files,
+            created_at: text_at(rows, i, 7),
+            updated_at: text_at(rows, i, 8),
+        })
+    }
+    out
+}
+
+priv fn do_find(mut db: bsqlite.Database, by: domain.MemoryRef) -> Option<domain.Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = match by {
+        .Id(id) => db.query_params("SELECT $COLUMNS FROM memories m WHERE m.id = ?1", [bsqlite.OwnedVal.text(id)])?,
+        .Key(key) => db.query_params("SELECT $COLUMNS FROM memories m WHERE m.key = ?1", [bsqlite.OwnedVal.text(key)])?,
+    }
+    let found = memories(mut db, rows)?
+    (try found.pop()).ok()
+}
+
+/// Conditions on `m` for a [[domain.Filter]]. The values are bound as `?1` to `?4`.
+priv const FILTER: str = "(?1 = 1 OR m.status = 'active') AND (?2 IS NULL OR m.kind = ?2) AND (?3 IS NULL OR m.id IN (SELECT memory_id FROM memory_tags WHERE tag = ?3)) AND (?4 IS NULL OR m.id IN (SELECT memory_id FROM memory_files WHERE substr(rel_path, 1, length(?4)) = ?4))"
+
+priv fn nullable(s: Option<str>) -> bsqlite.OwnedVal {
+    match s {
+        .Some(v) => bsqlite.OwnedVal.text(v),
+        .None => .Null,
+    }
+}
+
+priv fn filter_params(f: domain.Filter) -> Vec<bsqlite.OwnedVal> {
+    let kind: Option<str> = match f.kind {
+        .Some(k) => .Some(k.name()),
+        .None => .None,
+    }
+    [bsqlite.OwnedVal.bool(f.include_history), nullable(kind), nullable(f.tag), nullable(f.file_path)]
+}
+
+priv fn do_list(mut db: bsqlite.Database, f: domain.Filter, limit: u64, offset: u64) -> domain.Listing needs { std.sys.Fs } fails { bsqlite.Error } {
+    let params = filter_params(f)
+    let total = db.query_params("SELECT count(*) FROM memories m WHERE $FILTER", params)?
+    params.push(.Int(limit.to_i64()))
+    params.push(.Int(offset.to_i64()))
+    let rows = db.query_params("SELECT $COLUMNS FROM memories m WHERE $FILTER ORDER BY m.updated_at DESC, m.seq DESC LIMIT ?5 OFFSET ?6", params)?
+    domain.Listing { total: int_at(total, 0, 0).to_u64(), items: memories(mut db, rows)? }
+}
+
+/// One full-text query per word, merged. `bsqlite` has no FTS5 `OR`. Rows matching more words come first, then the better `bm25`.
+priv fn do_search(mut db: bsqlite.Database, words: Vec<str>, f: domain.Filter, limit: u64) -> Vec<domain.Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if words.is_empty() {
+        return []
+    }
+    let params = filter_params(f)
+    params.push(.Int(limit.to_i64()))
+    let parts: Vec<str> = []
+    for word in words {
+        // Very short words match exactly; longer ones also match as a prefix.
+        params.push(bsqlite.OwnedVal.text(if word.len() < 3 { word.clone() } else { "$word*" }))
+        parts.push("SELECT rowid AS r, bm25(memory_fts, 5.0, 4.0, 3.0, 2.0, 1.0) AS s FROM memory_fts WHERE memory_fts MATCH ?${params.len()}")
+    }
+    let union = std.text.join(parts, " UNION ALL ")
+    let rows = db.query_params(
+        "SELECT $COLUMNS FROM ($union) h JOIN memories m ON m.seq = h.r WHERE $FILTER GROUP BY m.seq ORDER BY count(*) DESC, sum(h.s), m.seq DESC LIMIT ?5",
+        params,
+    )?
+    memories(mut db, rows)?
+}
+
+priv fn node(m: Option<domain.Memory>) -> Option<domain.Node> {
+    match m {
+        .Some(v) => .Some(domain.Node { id: v.id.clone(), status: v.status, superseded_by: v.superseded_by.clone() }),
+        .None => .None,
+    }
+}
+
+/// Removes the tag, file and full-text rows of a memory.
+priv fn clear_index(mut db: bsqlite.Database, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM memory_tags WHERE memory_id = ?1", [bsqlite.OwnedVal.text(id)])?
+    let _ = db.exec_params("DELETE FROM memory_files WHERE memory_id = ?1", [bsqlite.OwnedVal.text(id)])?
+    let _ = db.exec_params("DELETE FROM memory_fts WHERE rowid = (SELECT seq FROM memories WHERE id = ?1)", [bsqlite.OwnedVal.text(id)])?
+}
+
+priv fn write_index(mut db: bsqlite.Database, id: str, d: domain.Draft) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for tag in d.tags {
+        let _ = db.exec_params("INSERT INTO memory_tags (memory_id, tag) VALUES (?1, ?2)", [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(tag)])?
+    }
+    for path in d.files {
+        let _ = db.exec_params("INSERT INTO memory_files (memory_id, rel_path) VALUES (?1, ?2)", [bsqlite.OwnedVal.text(id), bsqlite.OwnedVal.text(path)])?
+    }
+    write_text(mut db, id, d.title, d.key, d.tags, d.files, d.content)?
+}
+
+priv fn write_text(mut db: bsqlite.Database, id: str, title: str, key: Option<str>, tags: Vec<str>, files: Vec<str>, content: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        "INSERT INTO memory_fts (rowid, title, key, tags, files, content) SELECT seq, ?2, ?3, ?4, ?5, ?6 FROM memories WHERE id = ?1",
+        [
+            bsqlite.OwnedVal.text(id),
+            bsqlite.OwnedVal.text(title),
+            nullable(key),
+            bsqlite.OwnedVal.text(std.text.join(tags, " ")),
+            bsqlite.OwnedVal.text(std.text.join(files, " ")),
+            bsqlite.OwnedVal.text(content),
+        ],
+    )?
+}
+
+/// Rebuilds the full-text index from the tables. FTS5 only marks deleted words as gone, and `bsqlite` has no `rebuild` command.
+priv fn rebuild_text(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("DROP TABLE memory_fts")?
+    let _ = db.exec(FTS)?
+    let rows = db.query("SELECT $COLUMNS FROM memories m ORDER BY m.seq")?
+    for m in memories(mut db, rows)? {
+        write_text(mut db, m.id, m.title, m.key, m.tags, m.files, m.content)?
+    }
+}
+
+priv fn save_in(mut db: bsqlite.Database, d: domain.Draft, now: str) -> domain.Saved needs { std.sys.Fs } fails { bsqlite.Error, domain.Refusal } {
+    let holder: Option<domain.Node> = match d.key {
+        .Some(k) => node(do_find(mut db, .Key(k.clone()))?),
+        .None => .None,
+    }
+    let target: Option<domain.Node> = match d.supersedes_id {
+        .Some(id) => node(do_find(mut db, .Id(id.clone()))?),
+        .None => .None,
+    }
+    if d.supersedes_id is .Some(id) && target.is_none() {
+        fail domain.Refusal { reason: "supersedes_id: there is no memory with this id" }
+    }
+    let plan = domain.plan_save(holder, target)?
+    let saved = match plan {
+        .Create { take_key } => {
+            if take_key {
+                let _ = db.exec_params("UPDATE memories SET key = NULL WHERE key = ?1", [nullable(d.key)])?
+            }
+            let next = db.query("SELECT coalesce(max(seq), 0) + 1 FROM sqlite_sequence WHERE name = 'memories'")?
+            let seq = int_at(next, 0, 0)
+            let id = "mem_$seq"
+            let _ = db.exec_params(
+                "INSERT INTO memories (seq, id, key, kind, title, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                [.Int(seq), bsqlite.OwnedVal.text(id), nullable(d.key), bsqlite.OwnedVal.text(d.kind.name()), bsqlite.OwnedVal.text(d.title), bsqlite.OwnedVal.text(d.content), bsqlite.OwnedVal.text(now)],
+            )?
+            domain.Saved { id, created: true }
+        }
+        .Update => {
+            let .Some(h) = holder else { fail .Corrupt }
+            clear_index(mut db, h.id)?
+            let _ = db.exec_params(
+                "UPDATE memories SET kind = ?2, title = ?3, content = ?4, status = 'active', updated_at = ?5 WHERE id = ?1",
+                [bsqlite.OwnedVal.text(h.id), bsqlite.OwnedVal.text(d.kind.name()), bsqlite.OwnedVal.text(d.title), bsqlite.OwnedVal.text(d.content), bsqlite.OwnedVal.text(now)],
+            )?
+            domain.Saved { id: h.id.clone(), created: false }
+        }
+    }
+    write_index(mut db, saved.id, d)?
+    if target is .Some(t) {
+        set_state(mut db, domain.supersede(t, saved.id), now)?
+    }
+    saved
+}
+
+priv fn set_state(mut db: bsqlite.Database, n: domain.Node, now: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params(
+        "UPDATE memories SET status = ?2, superseded_by = ?3, updated_at = ?4 WHERE id = ?1",
+        [bsqlite.OwnedVal.text(n.id), bsqlite.OwnedVal.text(n.status.name()), nullable(n.superseded_by), bsqlite.OwnedVal.text(now)],
+    )?
+}
+
+priv fn do_save(mut db: bsqlite.Database, d: domain.Draft, now: str) -> domain.Saved needs { std.sys.Fs } fails { bsqlite.Error, domain.Refusal } {
+    db.transaction_immediate { mut tx => save_in(mut tx, d, now)? }?
+}
+
+priv fn do_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> str needs { std.sys.Fs } fails { bsqlite.Error, domain.Refusal } {
+    let id = db.transaction_immediate { mut tx =>
+        let .Some(n) = node(do_find(mut tx, by)?) else {
+            fail domain.Refusal { reason: "there is no memory with this id or key" }
+        }
+        if hard {
+            clear_index(mut tx, n.id)?
+            let _ = tx.exec_params("UPDATE memories SET superseded_by = NULL WHERE superseded_by = ?1", [bsqlite.OwnedVal.text(n.id)])?
+            let _ = tx.exec_params("DELETE FROM memories WHERE id = ?1", [bsqlite.OwnedVal.text(n.id)])?
+            rebuild_text(mut tx)?
+        } else {
+            set_state(mut tx, domain.soft_delete(n), now)?
+        }
+        n.id.clone()
+    }?
+    if hard {
+        // Freed pages keep the old bytes until they are rewritten.
+        let _ = db.exec("VACUUM")?
+        let _ = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+    }
+    id
+}
+
+/// `std.sync.Mutex.with` passes on one error type, so a write's two are carried in one.
+priv enum WriteError { Engine { error: domain.StoreError }, Refused { refusal: domain.Refusal } }
+
+priv fn locked_save(mut db: bsqlite.Database, d: domain.Draft, now: str) -> domain.Saved needs { std.sys.Fs } fails { WriteError } {
+    do_save(mut db, d, now) catch {
+        domain.Refusal { reason } => fail WriteError.Refused { refusal: domain.Refusal { reason } },
+        e => fail WriteError.Engine { error: store_error(e) },
+    }
+}
+
+priv fn locked_delete(mut db: bsqlite.Database, by: domain.MemoryRef, hard: bool, now: str) -> str needs { std.sys.Fs } fails { WriteError } {
+    do_delete(mut db, by, hard, now) catch {
+        domain.Refusal { reason } => fail WriteError.Refused { refusal: domain.Refusal { reason } },
+        e => fail WriteError.Engine { error: store_error(e) },
     }
 }
 
@@ -99,12 +344,38 @@ priv fn close(move m: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
     bsqlite.Database.close(std.sync.Mutex.into_inner(move m))
 }
 
-pub layer Sqlite(path: str): domain.ReadOnlyMemoryStore needs { std.sys.Fs } fails { domain.StoreError } {
+pub layer Sqlite(path: str): domain.ReadOnlyMemoryStore, domain.ReadWriteMemoryStore needs { std.sys.Fs } fails { domain.StoreError } {
     let m: std.sync.Mutex<bsqlite.Database> = open_rw(path)?
     defer close(move m)
 
     fn stats() -> domain.Stats fails { domain.StoreError } {
         std.sync.Mutex.with(m) { mut db => try do_stats(mut db) } catch { e => fail store_error(e) }
+    }
+
+    fn find(by: domain.MemoryRef) -> Option<domain.Memory> fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_find(mut db, by) } catch { e => fail store_error(e) }
+    }
+
+    fn list(filter: domain.Filter, limit: u64, offset: u64) -> domain.Listing fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_list(mut db, filter, limit, offset) } catch { e => fail store_error(e) }
+    }
+
+    fn search(words: Vec<str>, filter: domain.Filter, limit: u64) -> Vec<domain.Memory> fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_search(mut db, words, filter, limit) } catch { e => fail store_error(e) }
+    }
+
+    fn save(draft: domain.Draft, now: str) -> domain.Saved fails { domain.StoreError, domain.Refusal } {
+        std.sync.Mutex.with(m) { mut db => try locked_save(mut db, draft, now) } catch {
+            WriteError.Engine { error } => fail error,
+            WriteError.Refused { refusal } => fail refusal,
+        }
+    }
+
+    fn delete(by: domain.MemoryRef, hard: bool, now: str) -> str fails { domain.StoreError, domain.Refusal } {
+        std.sync.Mutex.with(m) { mut db => try locked_delete(mut db, by, hard, now) } catch {
+            WriteError.Engine { error } => fail error,
+            WriteError.Refused { refusal } => fail refusal,
+        }
     }
 }
 
@@ -114,5 +385,17 @@ pub layer SqliteReadOnly(path: str): domain.ReadOnlyMemoryStore needs { std.sys.
 
     fn stats() -> domain.Stats fails { domain.StoreError } {
         std.sync.Mutex.with(m) { mut db => try do_stats(mut db) } catch { e => fail store_error(e) }
+    }
+
+    fn find(by: domain.MemoryRef) -> Option<domain.Memory> fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_find(mut db, by) } catch { e => fail store_error(e) }
+    }
+
+    fn list(filter: domain.Filter, limit: u64, offset: u64) -> domain.Listing fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_list(mut db, filter, limit, offset) } catch { e => fail store_error(e) }
+    }
+
+    fn search(words: Vec<str>, filter: domain.Filter, limit: u64) -> Vec<domain.Memory> fails { domain.StoreError } {
+        std.sync.Mutex.with(m) { mut db => try do_search(mut db, words, filter, limit) } catch { e => fail store_error(e) }
     }
 }

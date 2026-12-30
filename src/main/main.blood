@@ -43,7 +43,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
         if s.read_only {
             provide { store.SqliteReadOnly(s.db_path) } { server.serve_read_only(s)? }
         } else {
-            provide { store.Sqlite(s.db_path) } { server.serve_read_only(s)? }
+            provide { store.Sqlite(s.db_path) } { server.serve(s)? }
         }
         0
     } catch {

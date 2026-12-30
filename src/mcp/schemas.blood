@@ -1,17 +1,82 @@
 /// The tool registry: names, descriptions and input schemas.
 namespace server
 
-priv const STATS_SCHEMA: str = r#"{"type":"object","properties":{},"additionalProperties":false}"#
+priv const KIND: str = r#"{"type":"string","enum":["decision","bug","convention","architecture","note"]}"#
+priv const TAG: str = r#"{"type":"string"}"#
+priv const PATH: str = r#"{"type":"string","description":"Only memories linked to a file whose repository-relative path starts with this"}"#
+priv const HISTORY: str = r#"{"type":"boolean","default":false,"description":"Also return superseded and deleted memories"}"#
+priv const TEXT: str = r#"{"type":"string"}"#
 
-priv fn read_only_hints() -> mcp.Tool.Annotations {
-    mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+/// An object schema from `(name, schema)` pairs. `required` is a JSON array.
+priv fn object(properties: [(str, str)], required: str) -> mcp.Schema fails { mcp.Error } {
+    let parts: Vec<str> = []
+    for p in properties {
+        parts.push("\"${p.0}\":${p.1}")
+    }
+    let body = std.text.join(parts, ",")
+    mcp.Schema.parse("{\"type\":\"object\",\"properties\":{$body},\"required\":$required,\"additionalProperties\":false}")?
+}
+
+priv fn read_tool_spec(name: str, description: str, move schema: mcp.Schema) -> mcp.Tool {
+    let hints = mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) }
+    mcp.Tool.with_annotations(mcp.Tool.new(name.clone(), description.clone(), move schema), move hints)
+}
+
+priv fn write_tool_spec(name: str, description: str, destructive: bool, move schema: mcp.Schema) -> mcp.Tool {
+    let hints = mcp.Tool.Annotations { read_only_hint: .Some(false), destructive_hint: .Some(destructive), open_world_hint: .Some(false) }
+    mcp.Tool.with_annotations(mcp.Tool.new(name.clone(), description.clone(), move schema), move hints)
 }
 
 pub fn catalog() -> mcp.Catalog fails { mcp.Error } {
-    let stats = mcp.Tool.new(
-        "memory_stats",
-        "Show how many memories exist by kind and status, the most used tags, the database size, and what this server is allowed to do.",
-        mcp.Schema.parse(STATS_SCHEMA)?,
-    )
-    mcp.Catalog.new(tools: [mcp.Tool.with_annotations(move stats, read_only_hints())])?
+    let save = object(
+        [
+            ("title", r#"{"type":"string","description":"One line, up to 200 bytes"}"#),
+            ("content", r#"{"type":"string","description":"The memory itself. Secrets are refused or redacted"}"#),
+            ("kind", KIND),
+            ("key", r#"{"type":"string","description":"A stable name such as auth/token-format. Saving again with the same key updates that memory"}"#),
+            ("tags", r#"{"type":"array","items":{"type":"string"},"maxItems":20}"#),
+            ("files", r#"{"type":"array","items":{"type":"string"},"maxItems":50,"description":"Repository-relative paths"}"#),
+            ("supersedes_id", r#"{"type":"string","description":"The id of an active memory this one replaces. It stays readable as history"}"#),
+        ],
+        r#"["title","content","kind"]"#,
+    )?
+    let search = object(
+        [
+            ("query", r#"{"type":"string","description":"Words to look for. More matching words rank higher"}"#),
+            ("kind", KIND),
+            ("tag", TAG),
+            ("file_path", PATH),
+            ("include_history", HISTORY),
+            ("limit", r#"{"type":"integer","minimum":1,"maximum":50,"default":10}"#),
+        ],
+        r#"["query"]"#,
+    )?
+    let list = object(
+        [
+            ("kind", KIND),
+            ("tag", TAG),
+            ("file_path", PATH),
+            ("include_history", HISTORY),
+            ("limit", r#"{"type":"integer","minimum":1,"maximum":100,"default":20}"#),
+            ("offset", r#"{"type":"integer","minimum":0,"default":0}"#),
+        ],
+        "[]",
+    )?
+    let get = object([("id", TEXT), ("key", TEXT)], "[]")?
+    let delete = object(
+        [
+            ("id", TEXT),
+            ("key", TEXT),
+            ("hard", r#"{"type":"boolean","default":false,"description":"Erase the memory instead of hiding it. This cannot be undone"}"#),
+        ],
+        "[]",
+    )?
+    mcp.Catalog.new(tools: [
+        write_tool_spec("memory_save", "Save something worth remembering about this project: a decision, bug, convention, architecture note or other note. Search first to avoid duplicates.", false, move save),
+        read_tool_spec("memory_search", "Search this project's memories. Returns short results; use memory_get for the full text.", move search),
+        read_tool_spec("memory_get", "Get one memory in full, with what it replaced and what replaced it. Give either id or key.", move get),
+        read_tool_spec("memory_list", "List memories, most recently updated first.", move list),
+        write_tool_spec("memory_delete", "Delete a memory. By default it is only hidden from results. Give either id or key.", true, move delete),
+        read_tool_spec("memory_stats", "Show how many memories exist, the most used tags, the database size, and what this server is allowed to do.", object([], "[]")?),
+    ])?
 }

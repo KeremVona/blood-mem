@@ -1,0 +1,58 @@
+/// How memories change state. The SQLite store, the in-memory store and the `verify` model all use these functions.
+///
+/// Supersede links never form a cycle: a link is only added from a memory that has none to another memory that has none.
+namespace domain
+
+/// The part of a stored memory that decides what may happen to it.
+@derive(Eq, Hash, Show)
+pub struct Node {
+    pub id: str
+    pub status: Status
+    pub superseded_by: Option<str> = .None
+}
+
+/// What a save will do.
+@derive(Copy, Eq, Show)
+pub enum SavePlan {
+    /// Store a new memory. `take_key` moves the key from the memory it supersedes.
+    Create { take_key: bool }
+    /// Replace the memory that already has this key.
+    Update
+}
+
+/// `holder` has the requested key. `target` is the memory `supersedes_id` names.
+pub fn plan_save(holder: Option<Node>, target: Option<Node>) -> SavePlan fails { Refusal } {
+    if target is .Some(t) {
+        if t.status != .Active {
+            fail Refusal { reason: "supersedes_id: ${t.id} is ${t.status.name()}, and only an active memory can be superseded" }
+        }
+    }
+    let .Some(h) = holder else { return .Create { take_key: false } }
+    if target is .Some(t) {
+        if t.id == h.id {
+            return .Create { take_key: true }
+        }
+    }
+    if h.superseded_by is .Some(next) {
+        fail Refusal { reason: "key: ${h.id} has this key but was superseded by $next; update that memory or choose another key" }
+    }
+    if h.status == .Superseded {
+        fail Refusal { reason: "key: ${h.id} has this key but was superseded; choose another key" }
+    }
+    .Update
+}
+
+/// The superseded memory's new state.
+pub fn supersede(old: Node, by: str) -> Node {
+    Node { id: old.id.clone(), status: .Superseded, superseded_by: .Some(by.clone()) }
+}
+
+/// A soft-deleted memory's new state. The link stays, so lineage can still be followed.
+pub fn soft_delete(old: Node) -> Node {
+    Node { id: old.id.clone(), status: .Deleted, superseded_by: old.superseded_by.clone() }
+}
+
+/// Default search and list results show active memories only.
+pub fn is_visible(status: Status, include_history: bool) -> bool {
+    include_history || status == .Active
+}
