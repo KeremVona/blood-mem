@@ -239,9 +239,10 @@ priv fn save_in(mut db: bsqlite.Database, d: domain.Draft, now: str) -> domain.S
             let .Some(h) = holder else { fail .Corrupt }
             clear_index(mut db, h.id)?
             let _ = db.exec_params(
-                "UPDATE memories SET kind = ?2, title = ?3, content = ?4, status = 'active', updated_at = ?5 WHERE id = ?1",
-                [bsqlite.OwnedVal.text(h.id), bsqlite.OwnedVal.text(d.kind.name()), bsqlite.OwnedVal.text(d.title), bsqlite.OwnedVal.text(d.content), bsqlite.OwnedVal.text(now)],
+                "UPDATE memories SET kind = ?2, title = ?3, content = ?4 WHERE id = ?1",
+                [bsqlite.OwnedVal.text(h.id), bsqlite.OwnedVal.text(d.kind.name()), bsqlite.OwnedVal.text(d.title), bsqlite.OwnedVal.text(d.content)],
             )?
+            set_state(mut db, domain.revive(h), now)?
             domain.Saved { id: h.id.clone(), created: false }
         }
     }

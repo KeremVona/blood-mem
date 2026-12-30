@@ -9,7 +9,11 @@ priv struct Row { node: Node, key: Option<u8> }
 
 /// Memories in creation order. `erased` slots stay `.None`, because ids are never reused.
 @derive(Eq, Hash)
-priv struct World { rows: Vec<Option<Row>> }
+priv struct World {
+    rows: Vec<Option<Row>>
+    /// Set when a save replaces a link that was already there.
+    rewritten: bool = false
+}
 
 @derive(Copy, Eq, Hash, Show)
 priv enum Act { Save { key: Option<u8>, supersedes: Option<u8> }, Delete { slot: u8 }, Erase { slot: u8 } }
@@ -74,12 +78,16 @@ priv fn save(old: World, key: Option<u8>, supersedes: Option<u8>) -> Option<Worl
         }
         .Update => {
             let .Some(h) = holder else { return .None }
-            w.put(h, Node { id: slot_name(h), status: .Active })
+            let .Some(n) = holder_node else { return .None }
+            w.put(h, revive(n))
             h
         }
     }
     if supersedes is .Some(s) {
         if target is .Some(t) {
+            if t.superseded_by.is_some() {
+                w.rewritten = true
+            }
             w.put(s.to_u64(), supersede(t, slot_name(id)))
         }
     }
@@ -155,6 +163,9 @@ impl verify.Model<World, Act> for Lifecycle {
     }
 
     fn check(_m: Lifecycle, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.rewritten {
+            broken.push(verify.FailureId.invariant("a supersede link is never replaced", .Custom("invariant")))
+        }
         for i in 0..s.rows.len() {
             if !chain_ends(s, i) {
                 broken.push(verify.FailureId.invariant("supersede links never form a cycle", .Custom("invariant")))

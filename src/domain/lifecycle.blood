@@ -42,6 +42,11 @@ pub fn plan_save(holder: Option<Node>, target: Option<Node>) -> SavePlan fails {
     .Update
 }
 
+/// An updated memory's new state. Updating a deleted memory brings it back. [[plan_save]] only allows this when it has no link.
+pub fn revive(old: Node) -> Node {
+    Node { id: old.id.clone(), status: .Active, superseded_by: old.superseded_by.clone() }
+}
+
 /// The superseded memory's new state.
 pub fn supersede(old: Node, by: str) -> Node {
     Node { id: old.id.clone(), status: .Superseded, superseded_by: .Some(by.clone()) }

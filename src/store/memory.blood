@@ -109,6 +109,9 @@ priv fn mem_save(mut s: State, d: domain.Draft, now: str) -> domain.Saved fails 
         fresh.created_at = s.items[h].created_at.clone()
         saved = domain.Saved { id: fresh.id.clone(), created: false }
         s.items[h] = fresh
+        if node_at(s, holder) is .Some(n) {
+            set_node(mut s, h, domain.revive(n), now)
+        }
     } else {
         if holder is .Some(h) {
             s.items[h].key = .None

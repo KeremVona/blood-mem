@@ -1,0 +1,58 @@
+/// Makes the disk fail at every possible write during a save, and checks that the save happened completely or not at all.
+namespace store
+
+/// Lets `good` writes through, then fails every later one.
+priv layer FailingFs(good: u64): std.sys.Fs needs { std.sys.Fs } {
+    let left: std.sync.Mutex<u64> = std.sync.Mutex.new(good)
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        let ok = std.sync.Mutex.with(left) { mut n =>
+            if n == 0 {
+                false
+            } else {
+                n -= 1
+                true
+            }
+        }
+        if !ok {
+            fail std.sys.IoError { kind: .Other { code: 5 }, path: "" }
+        }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    ..
+}
+
+priv fn draft(title: str, supersedes_id: Option<str>) -> domain.Draft fails { domain.Refusal } {
+    let request = domain.SaveRequest { kind: "note", title: title.clone(), content: "body", tags: ["t"], files: ["a.ts"], supersedes_id: supersedes_id.clone() }
+    domain.check(move request, .Reject, 100)?
+}
+
+test "a save that fails partway leaves no trace" {
+    let failed: u64 = 0
+    let saved: u64 = 0
+    for good in 0..60 {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+            provide { Sqlite("/w/m.db") } {
+                let _ = domain.ReadWriteMemoryStore.save(draft("first", .None)?, "2026-01-01T00:00:00Z")?
+            }
+            let r = try {
+                provide { FailingFs(good), Sqlite("/w/m.db") } {
+                    let ok = try { domain.ReadWriteMemoryStore.save(draft("second", .Some("mem_1"))?, "2026-01-02T00:00:00Z")?.created } catch { _ => false }
+                    ok
+                }
+            } catch { _ => false }
+            provide { Sqlite("/w/m.db") } {
+                let all = domain.ReadOnlyMemoryStore.list(domain.Filter { include_history: true }, 10, 0)?
+                let hits = domain.ReadOnlyMemoryStore.search(["second"], domain.Filter { tag: .Some("t"), file_path: .Some("a.ts") }, 10)?
+                let old = domain.ReadOnlyMemoryStore.find(.Id("mem_1"))?
+                let untouched = all.total == 1 && hits.is_empty() && old.is_some() && all.items[0].status == .Active
+                let complete = all.total == 2 && hits.len() == 1 && hits[0].supersedes == ["mem_1"]
+                assert untouched || complete
+                // What the client was told must hold. (A failed reply may still have been stored.)
+                assert !r || complete
+                if complete { saved += 1 } else { failed += 1 }
+            }
+        }
+    }
+    assert failed > 3 && saved > 3
+}
